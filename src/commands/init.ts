@@ -32,6 +32,7 @@ export interface InitOptions {
 export async function init(opts: InitOptions = {}): Promise<void> {
   const project = path.resolve(opts.project ?? process.cwd());
   const agentDir = path.join(project, '.agentroadmap');
+  const nodePath = process.execPath;
 
   // Create directories (idempotent, keep existing data).
   fs.mkdirSync(agentDir, { recursive: true });
@@ -55,22 +56,29 @@ export async function init(opts: InitOptions = {}): Promise<void> {
   const bin = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'index.js');
   const absBin = bin;
 
+  const mcpEntry = (name: string, role: string) => [
+    `    "${name}": {`,
+    `      "command": "${nodePath}",`,
+    `      "args": ["${absBin}", "stdio", "--role", "${role}", "--project", "${project}"]`,
+    `    }`,
+  ];
+
   const lines: string[] = [];
   lines.push(`agentroadmap initialized at ${agentDir}`);
+  lines.push(`Node: ${nodePath}`);
   lines.push('');
+
   lines.push('--- Claude Code (coder, stdio) ---');
   lines.push(`Add to your project's .mcp.json:`);
   lines.push('{');
   lines.push('  "mcpServers": {');
-  lines.push(`    "agentroadmap-coder": {`);
-  lines.push(`      "command": "node",`);
-  lines.push(`      "args": ["${absBin}", "stdio", "--role", "coder", "--project", "${project}"]`);
-  lines.push(`    }`);
+  lines.push(...mcpEntry('agentroadmap-coder', 'coder'));
   lines.push('  }');
   lines.push('}');
   lines.push('');
-  lines.push(`Or run: claude mcp add agentroadmap-coder -- node "${absBin}" stdio --role coder --project "${project}"`);
+  lines.push(`Or run: claude mcp add agentroadmap-coder -- "${nodePath}" "${absBin}" stdio --role coder --project "${project}"`);
   lines.push('');
+
   lines.push('--- Claude Desktop (planner, stdio) ---');
   lines.push('Edit the platform config:');
   lines.push('  Linux:        ~/.config/Claude/claude_desktop_config.json');
@@ -79,14 +87,23 @@ export async function init(opts: InitOptions = {}): Promise<void> {
   lines.push('');
   lines.push('{');
   lines.push('  "mcpServers": {');
-  lines.push(`    "agentroadmap-planner": {`);
-  lines.push(`      "command": "node",`);
-  lines.push(`      "args": ["${absBin}", "stdio", "--role", "planner", "--project", "${project}"]`);
-  lines.push(`    }`);
+  lines.push(...mcpEntry('agentroadmap-planner', 'planner'));
   lines.push('  }');
   lines.push('}');
   lines.push('Then quit and reopen Claude Desktop so it loads the new server.');
   lines.push('');
+
+  lines.push('--- Codex (planner + coder, stdio) ---');
+  lines.push(`Add to your Codex MCP config (e.g. ~/.codex/mcp.json):`);
+  lines.push('{');
+  lines.push('  "mcpServers": {');
+  lines.push(...mcpEntry('agentroadmap-planner', 'planner'));
+  lines.push(',');
+  lines.push(...mcpEntry('agentroadmap-coder', 'coder'));
+  lines.push('  }');
+  lines.push('}');
+  lines.push('');
+
   lines.push('--- Streamable HTTP (both roles) ---');
   lines.push(`agentroadmap start --project "${project}"`);
   lines.push('  -> http://127.0.0.1:3721/mcp/planner  and  /mcp/coder');

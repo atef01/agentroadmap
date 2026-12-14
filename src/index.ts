@@ -4,6 +4,27 @@ import { init } from './commands/init.js';
 import { start } from './commands/start.js';
 import { stdio } from './commands/stdio.js';
 
+const MIN_NODE = '22.19.0';
+function parseVersion(v: string): number[] {
+  return v.split('.').map((n) => Number(n));
+}
+function nodeSatisfies(min: string): boolean {
+  const cur = parseVersion(process.versions.node);
+  const want = parseVersion(min);
+  for (let i = 0; i < want.length; i++) {
+    if (cur[i] > want[i]) return true;
+    if (cur[i] < want[i]) return false;
+  }
+  return true;
+}
+
+if (!nodeSatisfies(MIN_NODE)) {
+  console.error(
+    `agentroadmap: requires Node.js ${MIN_NODE} or later (found ${process.versions.node}).`
+  );
+  process.exit(1);
+}
+
 const program = new Command();
 program
   .name('agentroadmap')

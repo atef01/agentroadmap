@@ -4,6 +4,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import http from 'node:http';
+import { init } from '../src/commands/init.js';
 
 const BIN = path.join(process.cwd(), 'dist', 'index.js');
 
@@ -172,5 +173,23 @@ describe('CLI as child process', () => {
     expect(names).toContain('send_task');
     expect(names).not.toContain('ask_question');
     expect(names).not.toContain('send_report');
+  });
+
+  it('init prints Node path, Codex setup, Claude Code and Claude Desktop', async () => {
+    const project = makeProjectDir();
+    const logs: string[] = [];
+    const origLog = console.log;
+    console.log = (msg: string) => logs.push(msg);
+    try {
+      await init({ project });
+    } finally {
+      console.log = origLog;
+    }
+    const output = logs.join('\n');
+    expect(output).toContain(`Node: ${process.execPath}`);
+    expect(output).toContain('--- Codex (planner + coder, stdio) ---');
+    expect(output).toContain('--- Claude Code (coder, stdio) ---');
+    expect(output).toContain('--- Claude Desktop (planner, stdio) ---');
+    expect(output).toContain(`"command": "${process.execPath}"`);
   });
 });

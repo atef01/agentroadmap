@@ -341,6 +341,23 @@ describe('Memory storage', () => {
     });
   });
 
+  it('getContext shows text of open questions, answers, decisions', async () => {
+    await withMemory(async (m) => {
+      await m.saveSpec('Spec', 'body');
+      await m.sendTask('T1', 'body');
+      await m.askQuestion('Which framework?'); // Q1 open
+      await m.askQuestion('Which language?'); // Q2
+      await m.answerQuestion('2', 'TypeScript', 'Team knows TS.');
+      const ctx = await m.getContext();
+      // Open questions show full text.
+      expect(ctx).toContain('Open questions:');
+      expect(ctx).toContain('Q1: Which framework?');
+      // Recent decisions show answer + reason text.
+      expect(ctx).toContain('Recent decisions:');
+      expect(ctx).toContain('- 1: question 2 -> "TypeScript" (Team knows TS.)');
+    });
+  });
+
   it('two concurrent child processes serialize under the lock (no double-hold)', async () => {
     const dir = makeDir();
     const m = new Memory(dir);

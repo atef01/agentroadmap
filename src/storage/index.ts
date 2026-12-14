@@ -59,6 +59,27 @@ function parseQuestionFile(raw: string): string {
   return bodyLines.join('\n').trimEnd();
 }
 
+/**
+ * Parse decisions.md into a list of { id, questionId, answer, reason }.
+ * Format per entry:
+ *   ## {id} (question {questionId})
+ *   (blank)
+ *   {answer}
+ *   (blank)
+ *   Reason: {reason}
+ */
+function parseDecisionsFile(raw: string): Array<{ id: string; questionId: string; answer: string; reason: string }> {
+  const entries: Array<{ id: string; questionId: string; answer: string; reason: string }> = [];
+  const blocks = raw.split(/\n---\n/);
+  for (const block of blocks) {
+    const m = block.match(/^##\s+(\S+)\s+\(question\s+(\S+)\)\n\n([\s\S]*?)\n\nReason:\s*(.*)$/m);
+    if (m) {
+      entries.push({ id: m[1], questionId: m[2], answer: m[3].trim(), reason: m[4].trim() });
+    }
+  }
+  return entries;
+}
+
 function renderSpecFile(title: string, body: string): string {
   return `# Spec\n\n## ${title}\n\n${body}\n`;
 }
@@ -483,12 +504,27 @@ export class Memory {
     }
     const recent = state.decisions.slice(-3);
     if (recent.length) {
+      const decisionsText = await readFileText(this.dir, 'decisions.md');
+      const parsed = parseDecisionsFile(decisionsText);
+      const byId = new Map(parsed.map((d) => [d.id, d]));
       lines.push('Recent decisions:');
       for (const d of recent) {
-        lines.push(`- ${d.id}: question ${d.questionId}`);
+        const p = byId.get(d.id);
+        lines.push(`- ${d.id}: question ${d.questionId} -> "${p?.answer ?? ''}" (${p?.reason ?? ''})`);
       }
     } else {
       lines.push('Recent decisions: none');
+    }
+    const openQuestions = state.questions.filter(
+      (q) => !state.decisions.some((d) => d.questionId === q.id)
+    );
+    if (openQuestions.length) {
+      lines.push('Open questions:');
+      for (const q of openQuestions.slice(-3)) {
+        lines.push(`- Q${q.id}: ${parseQuestionFile(await readFileText(this.dir, q.link))}`);
+      }
+    } else {
+      lines.push('Open questions: none');
     }
     return lines.join('\n');
   }
