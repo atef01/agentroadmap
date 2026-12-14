@@ -101,9 +101,9 @@ export class Memory {
 
   /**
    * Mutation inside the lock: read fresh state, run `fn` (mutates state and
-   * returns content-file writes), then commit state.json first, write content
-   * files, then write roadmap.md last. state.json is the source of truth and
-   * is never overwritten by a failed content-file write.
+   * returns content-file writes), then write content files first, commit
+   * state.json, then write roadmap.md last. state.json never points to a
+   * missing file, and roadmap.md never shows an uncommitted state.
    */
   private async withLock<T>(
     fn: (state: State) => Promise<{ result: T; writes: ContentWrite[] }>
@@ -112,9 +112,7 @@ export class Memory {
     try {
       const state = await this.getStateLocked();
       const { result, writes } = await fn(state);
-      // Commit the source of truth first.
-      await atomicWrite(this.statePath, JSON.stringify(state, null, 2));
-      // Then content files (each individually atomic).
+      // 1. Content files first (each individually atomic).
       for (const w of writes) {
         if (w.append) {
           await fs.promises.appendFile(path.join(this.dir, w.rel), w.content, 'utf8');
@@ -122,7 +120,9 @@ export class Memory {
           await atomicWrite(path.join(this.dir, w.rel), w.content);
         }
       }
-      // Generated file last: never shows an uncommitted state.
+      // 2. Commit the source of truth only after content files exist.
+      await atomicWrite(this.statePath, JSON.stringify(state, null, 2));
+      // 3. Generated file last: never shows an uncommitted state.
       await renderGenerated(this.dir, state.tasks);
       return result;
     } finally {

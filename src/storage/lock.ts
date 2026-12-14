@@ -1,12 +1,31 @@
-import * as fs from 'fs';
+import { createRequire } from 'node:module';
 import * as path from 'path';
 
-const LOCK_NAME = '.lock';
-const ACQUIRE_TIMEOUT_MS = 30_000;
-const POLL_MS = 100;
+const require = createRequire(import.meta.url);
+const lockfile = require('proper-lockfile');
 
+const LOCK_NAME = '.lock';
+const STALE_MS = 30_000;
+const UPDATE_MS = 1_000;
+
+/**
+ * Cross-process file lock built on proper-lockfile.
+ *
+ * Acquire waits and retries (with backoff) for up to ~30s instead of throwing
+ * at once when another live process holds the lock.
+ *
+ * Stale-lock safety:
+ * - Staleness is judged by file age (mtime), not by pid liveness or file
+ *   contents. A live lock is refreshed every UPDATE_MS so its mtime stays
+ *   fresh and is never mistaken for stale.
+ * - Two processes that both observe a stale lock race on O_EXCL create: only
+ *   one creates; the other sees a fresh mtime and waits. No double-hold.
+ * - An empty/corrupt lock file created moments ago has a fresh mtime, so it is
+ *   not treated as stale and is not stolen.
+ */
 export class FileLock {
   private lockPath: string;
+  private releaseFn?: () => Promise<void>;
   private held = false;
 
   constructor(dir: string) {
@@ -14,79 +33,30 @@ export class FileLock {
   }
 
   async acquire(): Promise<void> {
-    const deadline = Date.now() + ACQUIRE_TIMEOUT_MS;
-    while (true) {
-      try {
-        // O_EXCL create: fails if the lock file already exists.
-        const fd = await fs.promises.open(this.lockPath, 'wx');
-        await fd.write(`${process.pid}-${Date.now()}`);
-        await fd.close();
-        this.held = true;
-        return;
-      } catch (err: unknown) {
-        const e = err as NodeJS.ErrnoException & { code?: string };
-        if (e.code !== 'EEXIST') throw e;
-        // Lock exists. If stale, remove it and retry. Otherwise wait.
-        if (await isStaleLock(this.lockPath)) {
-          try {
-            await fs.promises.unlink(this.lockPath);
-          } catch {
-            // Another remover got there first; retry the create.
-          }
-          continue;
-        }
-        if (Date.now() >= deadline) {
-          throw new Error(
-            'agentroadmap: timed out waiting for storage lock'
-          );
-        }
-        await sleep(POLL_MS);
-      }
-    }
+    if (this.held) return;
+    const release = await lockfile.lock(this.lockPath, {
+      lockfilePath: this.lockPath,
+      stale: STALE_MS,
+      update: UPDATE_MS,
+      retries: { retries: 300, minTimeout: 100, maxTimeout: 1000 },
+      realpath: false,
+    });
+    this.releaseFn = release;
+    this.held = true;
   }
 
   release(): void {
-    if (!this.held) return;
+    if (!this.held || !this.releaseFn) return;
     try {
-      fs.unlinkSync(this.lockPath);
+      void this.releaseFn();
     } catch {
-      // Already removed; nothing to do.
+      // Ignore: best effort.
     }
+    this.releaseFn = undefined;
     this.held = false;
   }
 
   isHeld(): boolean {
     return this.held;
-  }
-}
-
-async function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-/**
- * Returns true when the lock file is stale: missing, empty, corrupt, or its
- * holder pid is no longer alive. Safe for concurrent callers: two processes
- * that both observe stale will both attempt unlink (one wins) and then both
- * attempt O_EXCL create (one wins), so no corruption occurs.
- */
-async function isStaleLock(lockPath: string): Promise<boolean> {
-  let content: string;
-  try {
-    content = await fs.promises.readFile(lockPath, 'utf8');
-  } catch {
-    return true; // unreadable => treat as stale
-  }
-  content = content.trim();
-  if (!content) return true; // empty => stale
-  const pidPart = content.split('-')[0];
-  const pid = Number(pidPart);
-  if (!Number.isFinite(pid) || pid <= 0) return true; // corrupt => stale
-  try {
-    process.kill(pid, 0);
-    return false; // alive
-  } catch (err: unknown) {
-    const e = err as NodeJS.ErrnoException & { code?: string };
-    return e.code === 'EPERM' ? false : true;
   }
 }
