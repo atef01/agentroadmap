@@ -94,14 +94,18 @@ export async function init(opts: InitOptions = {}): Promise<void> {
   lines.push('');
 
   lines.push('--- Codex (planner + coder, stdio) ---');
-  lines.push(`Add to your Codex MCP config (e.g. ~/.codex/mcp.json):`);
-  lines.push('{');
-  lines.push('  "mcpServers": {');
-  lines.push(...mcpEntry('agentroadmap-planner', 'planner'));
-  lines.push(',');
-  lines.push(...mcpEntry('agentroadmap-coder', 'coder'));
-  lines.push('  }');
-  lines.push('}');
+  lines.push(`Add to ~/.codex/config.toml (or .codex/config.toml in the project):`);
+  lines.push('');
+  lines.push(`[mcp_servers.agentroadmap-coder]`);
+  lines.push(`command = "${nodePath}"`);
+  lines.push(`args = ["${absBin}", "stdio", "--role", "coder", "--project", "${project}"]`);
+  lines.push('');
+  lines.push(`[mcp_servers.agentroadmap-planner]`);
+  lines.push(`command = "${nodePath}"`);
+  lines.push(`args = ["${absBin}", "stdio", "--role", "planner", "--project", "${project}"]`);
+  lines.push('');
+  lines.push(`Or run: codex mcp add agentroadmap-coder -- "${nodePath}" "${absBin}" stdio --role coder --project "${project}"`);
+  lines.push(`And:    codex mcp add agentroadmap-planner -- "${nodePath}" "${absBin}" stdio --role planner --project "${project}"`);
   lines.push('');
 
   lines.push('--- Streamable HTTP (both roles) ---');

@@ -190,6 +190,11 @@ describe('CLI as child process', () => {
     expect(output).toContain('--- Codex (planner + coder, stdio) ---');
     expect(output).toContain('--- Claude Code (coder, stdio) ---');
     expect(output).toContain('--- Claude Desktop (planner, stdio) ---');
+    // Codex writes a TOML config.toml entry (not JSON) plus a CLI command.
+    expect(output).toContain('[mcp_servers.agentroadmap-coder]');
+    expect(output).toContain(`command = "${process.execPath}"`);
+    expect(output).toContain(`codex mcp add agentroadmap-coder -- "${process.execPath}"`);
+    // Claude Code / Desktop use JSON mcpServers entries.
     expect(output).toContain(`"command": "${process.execPath}"`);
   });
 });
