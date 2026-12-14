@@ -40,14 +40,25 @@ export function registerPlannerTools(server: McpServer, memory: Memory) {
       inputSchema: z.object({}),
     },
     async () => {
-      const questions = await memory.checkInbox();
-      if (questions.length === 0) {
-        return { content: [{ type: 'text', text: 'Inbox empty: no unanswered questions.' }] };
+      const items = await memory.checkInbox();
+      const lines: string[] = [];
+      for (const item of items) {
+        if (item.kind === 'question') {
+          lines.push(`Q${item.id}: ${item.text}`);
+        } else {
+          lines.push(`T${item.taskId} (in_review): ${item.title}`);
+          if (item.report) {
+            lines.push(`  report ${item.report.id}: ${item.report.text}`);
+          }
+        }
       }
-      const lines = questions.map(
-        (q: { id: string; text: string }) => `${q.id}: ${q.text}`
-      );
-      return { content: [{ type: 'text', text: 'Unanswered questions:\n' + lines.join('\n') }] };
+      if (lines.length === 0) {
+        lines.push('Inbox empty: no unanswered questions or tasks awaiting review.');
+      }
+      return {
+        content: [{ type: 'text', text: lines.join('\n') }],
+        structuredContent: { items },
+      };
     }
   );
 

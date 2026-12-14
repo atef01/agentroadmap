@@ -36,7 +36,10 @@ export function registerSharedTools(server: McpServer, memory: Memory, role: Rol
       if (reviewNotes) {
         lines.push(`Review notes: ${reviewNotes}`);
       }
-      return { content: [{ type: 'text', text: lines.join('\n') }] };
+      return {
+        content: [{ type: 'text', text: lines.join('\n') }],
+        structuredContent: { task, reviewNotes },
+      };
     }
   );
 }

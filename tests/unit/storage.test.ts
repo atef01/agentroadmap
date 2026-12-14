@@ -175,6 +175,8 @@ describe('Memory storage', () => {
       expect(qid).toBe('1');
       const inbox = await m.checkInbox();
       expect(inbox).toHaveLength(1);
+      expect(inbox[0].kind).toBe('question');
+      expect(inbox[0].id).toBe('1');
       expect(inbox[0].text).toBe('Which framework?');
       await m.answerQuestion('1', 'React', 'Team knows React.');
       const state = await m.getState();
@@ -209,6 +211,47 @@ describe('Memory storage', () => {
       const parsed = JSON.parse(stateJson);
       expect(parsed.decisions[0]).toEqual({ id: '1', questionId: '1', link: 'decisions.md' });
       expect(parsed.questions[0]).toEqual({ id: '1', link: 'questions/001.md' });
+    });
+  });
+
+  it('get_task returns task body and review notes (coder and planner)', async () => {
+    await withMemory(async (m) => {
+      await m.sendTask('T1', 'Acceptance criteria: user can log in; tests pass.');
+      const got = await m.getTask('1', 'coder');
+      expect(got.task.body).toContain('Acceptance criteria: user can log in; tests pass.');
+      expect(got.task.status).toBe('in_progress');
+      expect(got.reviewNotes).toBeUndefined();
+      // Planner read-only also returns the body without changing status.
+      const got2 = await m.getTask('1', 'planner');
+      expect(got2.task.body).toContain('Acceptance criteria: user can log in; tests pass.');
+      expect(got2.task.status).toBe('in_progress');
+
+      // After changes_requested, resuming returns the review notes.
+      await m.sendReport('1', 's', [], 't', 'o');
+      await m.reviewReport('1', false, 'fix the tests');
+      const got3 = await m.getTask('1', 'coder');
+      expect(got3.task.status).toBe('in_progress');
+      expect(got3.reviewNotes).toBe('fix the tests');
+    });
+  });
+
+  it('checkInbox lists open questions and in_review tasks with reports', async () => {
+    await withMemory(async (m) => {
+      await m.sendTask('T1', 'body');
+      await m.getTask('1', 'coder');
+      await m.sendReport('1', 'Implemented login.', ['a.js'], 'tests pass', 'none');
+      await m.askQuestion('Which framework?');
+      const inbox = await m.checkInbox();
+      const kinds = inbox.map((i) => i.kind);
+      expect(kinds).toContain('question');
+      expect(kinds).toContain('task_review');
+      const q = inbox.find((i) => i.kind === 'question') as any;
+      expect(q.text).toBe('Which framework?');
+      const tr = inbox.find((i) => i.kind === 'task_review') as any;
+      expect(tr.taskId).toBe('1');
+      expect(tr.title).toBe('T1');
+      expect(tr.report.text).toContain('Implemented login.');
+      expect(tr.report.text).toContain('a.js');
     });
   });
 

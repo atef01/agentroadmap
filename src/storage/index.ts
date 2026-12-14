@@ -1,12 +1,62 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { StateSchema, EMPTY_STATE, type State, type Task, validateId } from './types.js';
+import { StateSchema, EMPTY_STATE, type State, type Task, validateId, TaskStatus } from './types.js';
 import { FileLock } from './lock.js';
 import { atomicWrite, readJson, ensureDir } from './atomic.js';
 import { taskLink, questionLink, reportLink, renderGenerated } from './render.js';
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function readFileText(dir: string, rel: string): Promise<string> {
+  try {
+    return await fs.promises.readFile(path.join(dir, rel), 'utf8');
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Parse a task .md file written by renderTaskFile back into body + review notes.
+ * Format:
+ *   # Task {id}
+ *   (blank)
+ *   ## {title}
+ *   (blank)
+ *   Status: {status}
+ *   (blank)
+ *   {body...}
+ *   [blank]
+ *   Review notes: {notes}   (optional)
+ */
+function parseTaskFile(raw: string): { body: string; reviewNotes: string | undefined } {
+  const lines = raw.split('\n');
+  // Header occupies lines 0..5 ('# Task', '', '## title', '', 'Status: x', '').
+  let bodyLines = lines.length > 6 ? lines.slice(6) : [];
+  const notesIdx = bodyLines.findIndex((l) => l.startsWith('Review notes:'));
+  let reviewNotes: string | undefined = undefined;
+  if (notesIdx !== -1) {
+    reviewNotes = bodyLines[notesIdx].slice('Review notes:'.length).trim();
+    bodyLines = bodyLines.slice(0, notesIdx);
+  }
+  return { body: bodyLines.join('\n').trimEnd(), reviewNotes };
+}
+
+/**
+ * Extract the question body from a questions/NNN.md file written by
+ * renderQuestionFile. Everything between the header and the answer/unanswered
+ * marker is the question text.
+ */
+function parseQuestionFile(raw: string): string {
+  const lines = raw.split('\n');
+  // lines[0] = '# Question', lines[1] = '', body starts at line 2.
+  let bodyLines = lines.length > 2 ? lines.slice(2) : [];
+  const endIdx = bodyLines.findIndex(
+    (l) => l.startsWith('**Answer:**') || l.startsWith('*Unanswered*')
+  );
+  if (endIdx !== -1) bodyLines = bodyLines.slice(0, endIdx);
+  return bodyLines.join('\n').trimEnd();
 }
 
 function renderSpecFile(title: string, body: string): string {
@@ -76,6 +126,18 @@ function renderReportFile(
 
 type ContentWrite = { rel: string; content: string; append?: boolean };
 
+type ReportInfo = { id: string; taskId: string; link: string; text: string };
+type InboxItem =
+  | { kind: 'question'; id: string; text: string; link: string }
+  | {
+      kind: 'task_review';
+      taskId: string;
+      title: string;
+      status: TaskStatus;
+      link: string;
+      report?: ReportInfo;
+    };
+
 export class Memory {
   readonly dir: string;
   private statePath: string;
@@ -141,15 +203,9 @@ export class Memory {
     return StateSchema.parse(stored);
   }
 
-  private async readReviewNotes(task: Task): Promise<string | undefined> {
-    try {
-      const raw = await fs.promises.readFile(path.join(this.dir, task.link), 'utf8');
-      const match = raw.match(/^Review notes:\s*(.*)$/m);
-      if (match) return match[1].trim();
-    } catch {
-      // No notes file yet.
-    }
-    return undefined;
+  private async readTaskBody(task: Task): Promise<{ body: string; reviewNotes: string | undefined }> {
+    const raw = await readFileText(this.dir, task.link);
+    return parseTaskFile(raw);
   }
 
   async saveSpec(title: string, body: string): Promise<void> {
@@ -177,13 +233,13 @@ export class Memory {
   async getTask(
     taskId: string,
     role: 'planner' | 'coder'
-  ): Promise<{ task: Task; reviewNotes: string | undefined }> {
+  ): Promise<{ task: Task & { body: string }; reviewNotes: string | undefined }> {
     validateId(taskId, 'task');
     return this.withLock(async (state) => {
       const task = state.tasks.find((t) => t.id === taskId);
       if (!task) throw new Error(`agentroadmap: no such task ${taskId}`);
 
-      const reviewNotes = await this.readReviewNotes(task);
+      const { body, reviewNotes } = await this.readTaskBody(task);
 
       if (role === 'coder') {
         // Only the coder changes status: planned / changes_requested -> in_progress.
@@ -222,14 +278,14 @@ export class Memory {
         }
         task.status = 'in_progress';
         return {
-          result: { task, reviewNotes },
-          writes: [{ rel: task.link, content: renderTaskFile(task, '', reviewNotes) }],
+          result: { task: { ...task, body }, reviewNotes },
+          writes: [{ rel: task.link, content: renderTaskFile(task, body, reviewNotes) }],
         };
       }
 
       // planner: read-only, no status change.
       return {
-        result: { task, reviewNotes },
+        result: { task: { ...task, body }, reviewNotes },
         writes: [],
       };
     });
@@ -299,23 +355,35 @@ export class Memory {
     });
   }
 
-  async checkInbox(): Promise<Array<{ id: string; text: string }>> {
+  async checkInbox(): Promise<InboxItem[]> {
     const state = await this.getState();
     const answeredIds = new Set(state.decisions.map((d) => d.questionId));
-    const result: Array<{ id: string; text: string }> = [];
+    const items: InboxItem[] = [];
     for (const q of state.questions) {
       if (answeredIds.has(q.id)) continue;
-      let text = '';
-      try {
-        const raw = await fs.promises.readFile(path.join(this.dir, q.link), 'utf8');
-        const lines = raw.split('\n');
-        text = lines[2] ?? '';
-      } catch {
-        text = '';
-      }
-      result.push({ id: q.id, text });
+      const text = parseQuestionFile(await readFileText(this.dir, q.link));
+      items.push({ kind: 'question', id: q.id, text, link: q.link });
     }
-    return result;
+    // Tasks in review, each with its latest report so the planner can review.
+    for (const t of state.tasks) {
+      if (t.status !== 'in_review') continue;
+      const reportsForTask = state.reports.filter((r) => r.taskId === t.id);
+      const report = reportsForTask[reportsForTask.length - 1]; // latest
+      let reportInfo: ReportInfo | undefined;
+      if (report) {
+        const text = await readFileText(this.dir, report.link);
+        reportInfo = { id: report.id, taskId: report.taskId, link: report.link, text };
+      }
+      items.push({
+        kind: 'task_review',
+        taskId: t.id,
+        title: t.title,
+        status: t.status,
+        link: t.link,
+        report: reportInfo,
+      });
+    }
+    return items;
   }
 
   async answerQuestion(
@@ -331,14 +399,7 @@ export class Memory {
         throw new Error(`agentroadmap: question ${questionId} already answered`);
       }
       // Read the question text from its .md file (not duplicated in state).
-      let text = '';
-      try {
-        const raw = await fs.promises.readFile(path.join(this.dir, q.link), 'utf8');
-        const lines = raw.split('\n');
-        text = lines[2] ?? '';
-      } catch {
-        text = '';
-      }
+      const text = parseQuestionFile(await readFileText(this.dir, q.link));
       const id = (state.decisions.length + 1).toString();
       state.decisions.push({ id, questionId: q.id, link: 'decisions.md' });
       return {
