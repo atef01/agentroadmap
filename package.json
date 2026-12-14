@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "type": "module",
   "bin": {
-    "agentroadmap": "dist/src/index.js"
+    "agentroadmap": "dist/index.js"
   },
   "scripts": {
     "build": "tsc",

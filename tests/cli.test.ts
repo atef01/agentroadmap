@@ -1,0 +1,176 @@
+import { describe, it, expect, afterEach, beforeAll } from 'vitest';
+import * as cp from 'child_process';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import http from 'node:http';
+
+const BIN = path.join(process.cwd(), 'dist', 'index.js');
+
+const dirs: string[] = [];
+const procs: cp.ChildProcess[] = [];
+
+function makeProjectDir(): string {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentroadmap-cli-test-'));
+  dirs.push(root);
+  const agent = path.join(root, '.agentroadmap');
+  fs.mkdirSync(path.join(agent, 'tasks'), { recursive: true });
+  fs.mkdirSync(path.join(agent, 'questions'), { recursive: true });
+  fs.mkdirSync(path.join(agent, 'reports'), { recursive: true });
+  fs.writeFileSync(
+    path.join(agent, 'state.json'),
+    JSON.stringify({ tasks: [], questions: [], decisions: [], reports: [] })
+  );
+  return root;
+}
+
+function postJson(
+  port: number,
+  pathName: string,
+  body: unknown,
+  headers: Record<string, string> = {}
+): Promise<{ statusCode: number; body: string }> {
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      {
+        hostname: '127.0.0.1',
+        port,
+        path: pathName,
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...headers,
+        },
+      },
+      (res) => {
+        let data = '';
+        res.on('data', (chunk) => (data += chunk));
+        res.on('end', () => resolve({ statusCode: res.statusCode ?? 0, body: data }));
+      }
+    );
+    req.on('error', reject);
+    req.write(JSON.stringify(body));
+    req.end();
+  });
+}
+
+function startServer(port: number, project: string): cp.ChildProcess {
+  return cp.spawn(process.execPath, [BIN, 'start', '--port', String(port), '--project', project], {
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+}
+
+function waitForServer(port: number, ms = 10000): Promise<void> {
+  const deadline = Date.now() + ms;
+  return new Promise((resolve, reject) => {
+    const tryOnce = () => {
+      http
+        .get(
+          {
+            hostname: '127.0.0.1',
+            port,
+            path: '/mcp/planner',
+            headers: { Host: `127.0.0.1:${port}`, Origin: `http://127.0.0.1:${port}` },
+          },
+          () => resolve()
+        )
+        .on('error', () => {
+          if (Date.now() >= deadline) reject(new Error('server did not start'));
+          else setTimeout(tryOnce, 100);
+        });
+    };
+    tryOnce();
+  });
+}
+
+beforeAll(() => {
+  // Ensure dist is built.
+  if (!fs.existsSync(BIN)) {
+    throw new Error('dist/index.js not found; run `npm run build` first');
+  }
+});
+
+afterEach(() => {
+  for (const p of procs) {
+    try { p.kill('SIGTERM'); } catch { /* ignore */ }
+  }
+  procs.length = 0;
+  for (const d of dirs) {
+    try { fs.rmSync(d, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+  dirs.length = 0;
+});
+
+describe('CLI as child process', () => {
+  it('start launches the HTTP server on 127.0.0.1', async () => {
+    const project = makeProjectDir();
+    const port = 3741;
+    const p = startServer(port, project);
+    procs.push(p);
+    await waitForServer(port);
+    await new Promise((r) => setTimeout(r, 300));
+    // Server accepted connections (no error thrown above).
+    expect(true).toBe(true);
+  });
+
+  it('rejects invalid Host header', async () => {
+    const project = makeProjectDir();
+    const port = 3742;
+    const p = startServer(port, project);
+    procs.push(p);
+    await waitForServer(port);
+    const res = await postJson(port, '/mcp/planner', {}, { Host: 'evil.com', Origin: `http://127.0.0.1:${port}` });
+    expect(res.statusCode).toBe(403);
+  });
+
+  it('rejects invalid Origin header', async () => {
+    const project = makeProjectDir();
+    const port = 3743;
+    const p = startServer(port, project);
+    procs.push(p);
+    await waitForServer(port);
+    const res = await postJson(port, '/mcp/planner', {}, { Host: `127.0.0.1:${port}`, Origin: 'http://evil.com' });
+    expect(res.statusCode).toBe(403);
+  });
+
+  it('rejects missing Origin header', async () => {
+    const project = makeProjectDir();
+    const port = 3744;
+    const p = startServer(port, project);
+    procs.push(p);
+    await waitForServer(port);
+    const res = await postJson(port, '/mcp/planner', {}, { Host: `127.0.0.1:${port}` });
+    expect(res.statusCode).toBe(403);
+  });
+
+  it('stdio tool call returns planner tools only', async () => {
+    const project = makeProjectDir();
+    const p = cp.spawn(process.execPath, [BIN, 'stdio', '--role', 'planner', '--project', project], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    procs.push(p);
+
+    const initMsg = JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: { protocolVersion: '2026-07-28', capabilities: {}, clientInfo: { name: 'test', version: '1.0' } },
+    }) + '\n';
+    const listMsg = JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }) + '\n';
+
+    let stdout = '';
+    p.stdout?.on('data', (d) => (stdout += d.toString()));
+    p.stdin?.write(initMsg);
+    p.stdin?.write(listMsg);
+    p.stdin?.end();
+
+    await new Promise((r) => setTimeout(r, 1500));
+    const lines = stdout.trim().split('\n').filter(Boolean);
+    const tools = JSON.parse(lines[1]).result.tools as { name: string }[];
+    const names = tools.map((t) => t.name);
+    expect(names).toContain('get_context');
+    expect(names).toContain('send_task');
+    expect(names).not.toContain('ask_question');
+    expect(names).not.toContain('send_report');
+  });
+});

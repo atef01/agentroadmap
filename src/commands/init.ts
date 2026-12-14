@@ -1,0 +1,95 @@
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const CODER_BLOCK = `
+<!-- agentroadmap coder instructions -->
+The agentroadmap shared mailbox is active. Follow these rules:
+
+1. Always call \`get_context\` first to understand the project state.
+2. Ask questions with \`ask_question\`, never in the terminal.
+3. When a task is finished, call \`send_report\` with real test results.
+4. Never mark your own work as done; the planner reviews and approves reports.
+<!-- end agentroadmap coder instructions -->
+`;
+
+function appendMarkedBlock(filePath: string, block: string): void {
+  let existing = '';
+  if (fs.existsSync(filePath)) {
+    existing = fs.readFileSync(filePath, 'utf8');
+  }
+  const marker = '<!-- agentroadmap coder instructions -->';
+  if (existing.includes(marker)) return; // idempotent: never duplicate
+  const trimmed = block.trim();
+  const content = existing ? `${existing.trimEnd()}\n\n${trimmed}\n` : `${trimmed}\n`;
+  fs.writeFileSync(filePath, content);
+}
+
+export interface InitOptions {
+  project?: string;
+}
+
+export async function init(opts: InitOptions = {}): Promise<void> {
+  const project = path.resolve(opts.project ?? process.cwd());
+  const agentDir = path.join(project, '.agentroadmap');
+
+  // Create directories (idempotent, keep existing data).
+  fs.mkdirSync(agentDir, { recursive: true });
+  fs.mkdirSync(path.join(agentDir, 'tasks'), { recursive: true });
+  fs.mkdirSync(path.join(agentDir, 'questions'), { recursive: true });
+  fs.mkdirSync(path.join(agentDir, 'reports'), { recursive: true });
+
+  // state.json: source of truth, never overwritten.
+  const statePath = path.join(agentDir, 'state.json');
+  if (!fs.existsSync(statePath)) {
+    fs.writeFileSync(
+      statePath,
+      JSON.stringify({ tasks: [], questions: [], decisions: [], reports: [] }, null, 2)
+    );
+  }
+
+  // Append coder instructions to CLAUDE.md and AGENTS.md (marked block, idempotent).
+  appendMarkedBlock(path.join(project, 'CLAUDE.md'), CODER_BLOCK);
+  appendMarkedBlock(path.join(project, 'AGENTS.md'), CODER_BLOCK);
+
+  const bin = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'index.js');
+  const absBin = bin;
+
+  const lines: string[] = [];
+  lines.push(`agentroadmap initialized at ${agentDir}`);
+  lines.push('');
+  lines.push('--- Claude Code (coder, stdio) ---');
+  lines.push(`Add to your project's .mcp.json:`);
+  lines.push('{');
+  lines.push('  "mcpServers": {');
+  lines.push(`    "agentroadmap-coder": {`);
+  lines.push(`      "command": "node",`);
+  lines.push(`      "args": ["${absBin}", "stdio", "--role", "coder", "--project", "${project}"]`);
+  lines.push(`    }`);
+  lines.push('  }');
+  lines.push('}');
+  lines.push('');
+  lines.push(`Or run: claude mcp add agentroadmap-coder -- node "${absBin}" stdio --role coder --project "${project}"`);
+  lines.push('');
+  lines.push('--- Claude Desktop (planner, stdio) ---');
+  lines.push('Edit the platform config:');
+  lines.push('  Linux:        ~/.config/Claude/claude_desktop_config.json');
+  lines.push('  macOS:        ~/Library/Application Support/Claude/claude_desktop_config.json');
+  lines.push('  Windows:      %APPDATA%\\\\Claude\\\\claude_desktop_config.json');
+  lines.push('');
+  lines.push('{');
+  lines.push('  "mcpServers": {');
+  lines.push(`    "agentroadmap-planner": {`);
+  lines.push(`      "command": "node",`);
+  lines.push(`      "args": ["${absBin}", "stdio", "--role", "planner", "--project", "${project}"]`);
+  lines.push(`    }`);
+  lines.push('  }');
+  lines.push('}');
+  lines.push('Then quit and reopen Claude Desktop so it loads the new server.');
+  lines.push('');
+  lines.push('--- Streamable HTTP (both roles) ---');
+  lines.push(`agentroadmap start --project "${project}"`);
+  lines.push('  -> http://127.0.0.1:3721/mcp/planner  and  /mcp/coder');
+
+  console.log(lines.join('\n'));
+}

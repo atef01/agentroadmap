@@ -1,73 +1,144 @@
 # agentroadmap
- 
-A local MCP server that connects a chat agent (the planner) with a CLI coding agent (the coder), so you stop copying prompts, questions and reports between them.
- 
-> **Status: early development.** The storage layer is built. The MCP tools and CLI commands are in progress, so the app is not usable yet.
- 
-## The problem
- 
-You plan a feature in a chat app, paste the prompt into a coding agent, paste its questions back into the chat, then paste its final report back for review. agentroadmap gives both agents a shared mailbox and project memory instead.
- 
-## How it will work
- 
-```
-Planner (Claude Desktop) ──┐
-                           ├── agentroadmap ── .agentroadmap/
-Coder (Claude Code) ───────┘
-```
- 
-1. The planner saves the spec and sends a task.
-2. The coder picks up the task and builds it.
-3. The coder posts questions, and the planner answers them.
-4. The coder sends a report.
-5. The planner approves it or requests changes.
- 
-In the first version you still type short commands such as "check" to tell an agent to look at the mailbox. agentroadmap calls no LLM API itself.
- 
-## Task status
- 
-```
-planned → in_progress → in_review → done
-               ↑             ↓
-          changes_requested ←┘
-```
- 
-Only one task is active at a time.
- 
-## Project memory
- 
-```
-.agentroadmap/
-  state.json     task and question status
-  spec.md        what you are building
-  roadmap.md     generated task overview
-  decisions.md   decisions and their reasons
-  tasks/         one file per task
-  questions/     questions and answers
-  reports/       coder reports
-```
- 
-A new chat or coding session can continue from these files.
- 
-## Roadmap
- 
-- [x] Storage, file locking and status rules
-- [ ] MCP tools for planner and coder
-- [ ] `init`, `start` and `stdio` commands
-- [ ] End-to-end test and setup guide
-- [ ] Tunnel and login for web access
- 
-## Development
- 
-Requires Node.js 22.19 or later.
- 
+
+Local MCP mailbox and project memory so a planner (chat agent) and a coder
+(CLI agent) exchange specs, tasks, questions, answers, decisions and reports
+directly — no copy-paste between them. It calls no LLM API.
+
+## Stack
+
+- TypeScript (strict, ESM), Node.js 22.19+
+- MCP TypeScript SDK v2 (`@modelcontextprotocol/server` + `@modelcontextprotocol/node`)
+- Zod 4, Commander, Vitest
+
+## Install
+
 ```bash
 npm install
-npx vitest run
-npx tsc --noEmit
+npm run build
 ```
- 
+
+The built CLI is at `dist/index.js` and exposed as `agentroadmap` via the
+`bin` field (runs with plain `node`, no `tsx` needed).
+
+## Commands
+
+### `agentroadmap init --project <path>`
+
+Create `.agentroadmap/` in the project, write the initial `state.json`
+(source of truth), and append the coder instructions to `CLAUDE.md` and
+`AGENTS.md` (a marked block, never overwrites, safe to run twice).
+
+Prints ready-to-copy setup for Claude Code and Claude Desktop.
+
+### `agentroadmap start --port <n> --project <path>`
+
+Run Streamable HTTP on `127.0.0.1` with two endpoints:
+
+- `http://127.0.0.1:<port>/mcp/planner`
+- `http://127.0.0.1:<port>/mcp/coder`
+
+Default port: `3721`. Binds to `127.0.0.1` only and validates `Host` and
+`Origin` headers. Errors clearly if the port is in use or
+`.agentroadmap/` is missing.
+
+### `agentroadmap stdio --role planner|coder --project <path>`
+
+Run the same tools over stdio (one role per process). Writes nothing to
+stdout except MCP messages; logs go to stderr only.
+
+## Memory layout (in the user's project)
+
+```
+.agentroadmap/
+  state.json        # source of truth: ids, statuses, links only
+  spec.md           # project spec
+  roadmap.md        # generated from state (tasks table)
+  decisions.md      # generated from state (answers + reasons)
+  tasks/001.md      # task body + status
+  questions/001.md  # question body + answer
+  reports/001.md    # report body
+```
+
+A new chat or coder session can continue from these files alone.
+
+## Tools
+
+**Both roles:** `get_context`, `get_task`
+
+**Planner only:** `save_spec`, `send_task`, `check_inbox`,
+`answer_question`, `review_report` (approve / request-changes with notes)
+
+**Coder only:** `ask_question`, `wait_for_answer` (max 50s, then "pending"),
+`send_report` (summary, files changed, test results, open issues)
+
+**Planner prompt:** `check` — check inbox, answer product decisions (ask the
+human), review reports against acceptance criteria before approving.
+
+Task status: `planned -> in_progress -> in_review -> done`, or
+`changes_requested -> in_progress`. Invalid transitions are rejected with a
+clear error. Only one active task at a time.
+
 ## Safety
- 
-The server is designed for local use. Do not expose it to the internet: login is not built yet, and anyone with access could send tasks to your coding agent.
- 
+
+- Bound to `127.0.0.1` only; `Host` and `Origin` headers validated.
+- No tool runs shell commands or reads/writes outside `.agentroadmap/`.
+- Cross-process file lock (`proper-lockfile`) with stale-lock recovery; lock
+  never held while `wait_for_answer` waits.
+- IDs validated to block path traversal; content files written before
+  `state.json`, `roadmap.md` written last, so state never points to a missing
+  file.
+
+## Connecting the agents
+
+Run `agentroadmap init --project <your-project>` to print the exact config.
+
+### Claude Code (coder, stdio)
+
+Add to your project's `.mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "agentroadmap-coder": {
+      "command": "node",
+      "args": ["/abs/path/to/agentroadmap/dist/index.js", "stdio", "--role", "coder", "--project", "/abs/path/to/your-project"]
+    }
+  }
+}
+```
+
+Or: `claude mcp add agentroadmap-coder -- node "/abs/path/to/agentroadmap/dist/index.js" stdio --role coder --project "/abs/path/to/your-project"`
+
+### Claude Desktop (planner, stdio)
+
+Edit `claude_desktop_config.json`:
+
+- Linux: `~/.config/Claude/claude_desktop_config.json`
+- macOS: `~/Library/Application Support/Claude/claude_desktop_config.json`
+- Windows: `%APPDATA%\Claude\claude_desktop_config.json`
+
+```json
+{
+  "mcpServers": {
+    "agentroadmap-planner": {
+      "command": "node",
+      "args": ["/abs/path/to/agentroadmap/dist/index.js", "stdio", "--role", "planner", "--project", "/abs/path/to/your-project"]
+    }
+  }
+}
+```
+
+Then quit and reopen Claude Desktop.
+
+## Development
+
+```bash
+npm run build     # compile TypeScript
+npm run typecheck # tsc --noEmit
+npm test          # vitest run
+```
+
+## Scope
+
+Phase 1 only. No tunneling, OAuth, or web access. The server must never be
+exposed publicly before login exists (phase 2).

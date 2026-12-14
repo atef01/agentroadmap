@@ -1,3 +1,4 @@
+import * as path from 'node:path';
 import * as z from 'zod/v4';
 
 export const TaskStatus = z.enum([
@@ -55,6 +56,21 @@ export const EMPTY_STATE: State = {
   decisions: [],
   reports: [],
 };
+
+/**
+ * Validate a user-supplied id used to build a file path under .agentroadmap/.
+ * Rejects path separators, '..', '.', absolute paths, and anything that is
+ * not a simple identifier so nothing can read or write outside .agentroadmap/.
+ */
+export function validateId(id: unknown, what: string): string {
+  if (typeof id !== 'string' || !/^[A-Za-z0-9_-]+$/.test(id)) {
+    throw new Error(`agentroadmap: invalid ${what} id`);
+  }
+  if (id === '.' || id === '..' || path.isAbsolute(id)) {
+    throw new Error(`agentroadmap: invalid ${what} id`);
+  }
+  return id;
+}
 
 export interface Storage {
   init: () => Promise<void>;

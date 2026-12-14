@@ -1,6 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { StateSchema, EMPTY_STATE, type State, type Task } from './types.js';
+import { StateSchema, EMPTY_STATE, type State, type Task, validateId } from './types.js';
 import { FileLock } from './lock.js';
 import { atomicWrite, readJson, ensureDir } from './atomic.js';
 import { taskLink, questionLink, reportLink, renderGenerated } from './render.js';
@@ -178,6 +178,7 @@ export class Memory {
     taskId: string,
     role: 'planner' | 'coder'
   ): Promise<{ task: Task; reviewNotes: string | undefined }> {
+    validateId(taskId, 'task');
     return this.withLock(async (state) => {
       const task = state.tasks.find((t) => t.id === taskId);
       if (!task) throw new Error(`agentroadmap: no such task ${taskId}`);
@@ -241,6 +242,7 @@ export class Memory {
     testResults: string,
     openIssues: string
   ): Promise<string> {
+    validateId(taskId, 'task');
     return this.withLock(async (state) => {
       const task = state.tasks.find((t) => t.id === taskId);
       if (!task) throw new Error(`agentroadmap: no such task ${taskId}`);
@@ -271,6 +273,7 @@ export class Memory {
     approve: boolean,
     notes?: string
   ): Promise<string> {
+    validateId(taskId, 'task');
     return this.withLock(async (state) => {
       const task = state.tasks.find((t) => t.id === taskId);
       if (!task) throw new Error(`agentroadmap: no such task ${taskId}`);
@@ -320,6 +323,7 @@ export class Memory {
     answer: string,
     reason: string
   ): Promise<void> {
+    validateId(questionId, 'question');
     await this.withLock(async (state) => {
       const q = state.questions.find((q) => q.id === questionId);
       if (!q) throw new Error(`agentroadmap: no such question ${questionId}`);
@@ -364,6 +368,7 @@ export class Memory {
   }
 
   async waitForAnswer(questionId: string): Promise<string> {
+    validateId(questionId, 'question');
     const deadline = Date.now() + 50_000;
     // Never hold the lock while waiting; poll state.json only.
     while (Date.now() < deadline) {

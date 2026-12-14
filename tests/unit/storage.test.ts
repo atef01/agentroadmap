@@ -403,6 +403,31 @@ describe('Memory storage', () => {
       expect(fs.existsSync(path.join(dir, 'roadmap.md'))).toBe(true);
     });
   });
+
+  it('path traversal ids are rejected for task-scoped tools', async () => {
+    await withMemory(async (m) => {
+      await m.sendTask('T1', 'body');
+      for (const bad of ['../etc/passwd', '..', '.', '/abs/path', 'x/y', '..\\x']) {
+        await expect(m.getTask(bad as string, 'coder')).rejects.toThrow(/invalid/);
+        await expect(m.sendReport(bad as string, 's', [], 't', 'o')).rejects.toThrow(
+          /invalid/
+        );
+        await expect(m.reviewReport(bad as string, true)).rejects.toThrow(/invalid/);
+      }
+    });
+  });
+
+  it('path traversal ids are rejected for question-scoped tools', async () => {
+    await withMemory(async (m) => {
+      await m.askQuestion('Q?');
+      for (const bad of ['../etc/passwd', '..', '.', '/abs/path', 'x/y', '..\\x']) {
+        await expect(m.answerQuestion(bad as string, 'A', 'because')).rejects.toThrow(
+          /invalid/
+        );
+        await expect(m.waitForAnswer(bad as string)).rejects.toThrow(/invalid/);
+      }
+    });
+  });
 });
 
 function runChild(script: string, dir: string, title: string): Promise<string> {
