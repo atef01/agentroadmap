@@ -103,4 +103,35 @@ describe('MCP role-scoped tools', () => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('planner server advertises instructions; coder does not', async () => {
+    for (const role of ['planner', 'coder'] as const) {
+      const dir = makeDir();
+      const memory = new Memory(dir);
+      await memory.init();
+      const handler = createMcpHandler(createMcpFactory(role, memory));
+      const transport = new StreamableHTTPClientTransport(new URL('http://test.local/mcp'), {
+        fetch: (url: URL, init?: RequestInit) =>
+          handler.fetch(new Request(url.href, init)),
+      });
+      const client = new Client(
+        { name: 'test-harness', version: '1.0.0' },
+        { versionNegotiation: { mode: 'auto' } }
+      );
+      await client.connect(transport);
+      try {
+        const instructions = client.getInstructions();
+        if (role === 'planner') {
+          expect(typeof instructions).toBe('string');
+          expect(instructions!.length).toBeGreaterThan(0);
+        } else {
+          expect(instructions).toBeUndefined();
+        }
+      } finally {
+        await client.close();
+        await handler.close();
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  });
 });

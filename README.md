@@ -96,6 +96,8 @@ Only one task is active at a time.
 `wait_for_answer` waits up to 50 seconds, then returns `pending`. The planner also has a `check` MCP prompt.
 
 Short instructions: the coder acts on `next` via the existing `get_task` tool; the planner acts on `check` via the existing `check_inbox`, `answer_question`, and `review_report` tools (also exposed as the `check` MCP prompt). No new `next` tool is added.
+
+The planner server also sets the MCP `instructions` field so hosts that load it (Claude Code, Codex) brief the model at connect time. Claude Desktop does not surface server `instructions` to the model; instead it exposes the `check` MCP prompt as a slash command when you type `/`. Plain text `check` does nothing there — pick the `check` prompt from the menu, or explicitly say "Check agentroadmap".
  
 ## Project memory
  
