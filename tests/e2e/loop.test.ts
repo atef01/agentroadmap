@@ -86,19 +86,29 @@ describe('agentroadmap e2e loop (MCP tools only)', () => {
     dirs.push(dir);
     const { planner, coder, close } = await makeHarness(dir);
     try {
-      // 1. Planner sends a task with acceptance criteria in the body.
+      // 1. Planner sends a task with acceptance criteria.
       const sendTask = await call(planner, 'send_task', {
         title: 'Add login',
-        body: 'Acceptance criteria: user can log in; tests pass.',
+        body: 'Implement the login endpoint.',
+        criteria: [
+          { text: 'User can log in with valid credentials' },
+          { text: 'Tests pass' },
+        ],
       });
       const taskId = idFrom(sendTask.content[0].text, 'Task');
       expect(taskId).toBe('1');
 
-      // 2. Coder gets the task: full body + status moves to in_progress.
+      // 2. Coder gets the task: full body, criteria, status moves to in_progress.
       const got = await call(coder, 'get_task', { taskId });
       const task = got.structuredContent.task;
       expect(task.status).toBe('in_progress');
-      expect(task.body).toContain('Acceptance criteria: user can log in; tests pass.');
+      expect(task.body).toContain('Implement the login endpoint.');
+      expect(task.criteria).toEqual([
+        { id: 'C1', text: 'User can log in with valid credentials' },
+        { id: 'C2', text: 'Tests pass' },
+      ]);
+      // No evidence yet.
+      expect(Object.keys(got.structuredContent.evidenceByCriterion).length).toBe(0);
 
       // 3. Coder asks a question.
       const asked = await call(coder, 'ask_question', {
@@ -125,13 +135,24 @@ describe('agentroadmap e2e loop (MCP tools only)', () => {
       const answer = await call(coder, 'wait_for_answer', { questionId });
       expect(answer.content[0].text).toBe('React');
 
-      // 7. Coder sends a report (task -> in_review).
+      // 7. Coder sends a report with evidence for each criterion (task -> in_review).
       const sentReport = await call(coder, 'send_report', {
         taskId,
         summary: 'Implemented login.',
         filesChanged: ['src/auth.ts'],
         testResults: 'all pass',
         openIssues: 'none',
+        evidence: [
+          {
+            criterionId: 'C1',
+            evidence: { type: 'explanation', text: 'Login endpoint implemented and tested manually.' },
+          },
+          {
+            criterionId: 'C2',
+            evidence: { type: 'command', command: 'npm test', output: 'all pass', exitCode: 0 },
+          },
+        ],
+        gitDiffSummary: 'diff --git a/src/auth.ts b/src/auth.ts\n+login implemented',
       });
       const reportId = idFrom(sentReport.content[0].text, 'Report');
       expect(reportId).toBe('1');
@@ -150,7 +171,7 @@ describe('agentroadmap e2e loop (MCP tools only)', () => {
       const review1 = await call(planner, 'review_report', {
         taskId,
         approve: false,
-        notes: 'Missing error handling.',
+        notes: 'Missing error handling on invalid credentials.',
       });
       expect(review1.content[0].text).toContain('changes_requested');
 
@@ -158,7 +179,11 @@ describe('agentroadmap e2e loop (MCP tools only)', () => {
       const got2 = await call(coder, 'get_task', { taskId });
       const task2 = got2.structuredContent.task;
       expect(task2.status).toBe('in_progress');
-      expect(got2.structuredContent.reviewNotes).toBe('Missing error handling.');
+      expect(got2.structuredContent.reviewNotes).toBe('Missing error handling on invalid credentials.');
+      // Evidence from the previous report is still visible.
+      const ev = got2.structuredContent.evidenceByCriterion['C1'];
+      expect(ev).toBeDefined();
+      expect(ev.evidence.type).toBe('explanation');
 
       // 11. Coder sends the report again (new report, task -> in_review).
       const sentReport2 = await call(coder, 'send_report', {
@@ -167,6 +192,17 @@ describe('agentroadmap e2e loop (MCP tools only)', () => {
         filesChanged: ['src/auth.ts'],
         testResults: 'all pass',
         openIssues: 'none',
+        evidence: [
+          {
+            criterionId: 'C1',
+            evidence: { type: 'explanation', text: 'Added error handling for invalid credentials.' },
+          },
+          {
+            criterionId: 'C2',
+            evidence: { type: 'command', command: 'npm test', output: 'all pass', exitCode: 0 },
+          },
+        ],
+        gitDiffSummary: 'diff --git a/src/auth.ts b/src/auth.ts\n+error handling added',
       });
       const reportId2 = idFrom(sentReport2.content[0].text, 'Report');
       expect(reportId2).toBe('2');
@@ -188,11 +224,40 @@ describe('agentroadmap e2e loop (MCP tools only)', () => {
       });
       expect(review3.content[0].text).toContain('done');
 
-      // 14. Planner confirms the task is done (read-only; coder cannot mark own
-      // work done, and get_task on a done task is coder-rejected).
+      // 14. Planner confirms the task is done (read-only).
       const got3 = await call(planner, 'get_task', { taskId });
       const task3 = got3.structuredContent.task;
       expect(task3.status).toBe('done');
+    } finally {
+      await close();
+    }
+  });
+
+  it('send_report without evidence for all criteria is rejected', async () => {
+    const dir = makeDir();
+    dirs.push(dir);
+    const { planner, coder, close } = await makeHarness(dir);
+    try {
+      await call(planner, 'send_task', {
+        title: 'Add feature',
+        body: 'Implement feature.',
+        criteria: [{ text: 'Criterion one' }, { text: 'Criterion two' }],
+      });
+      await call(coder, 'get_task', { taskId: '1' });
+      // Only evidence for C1, missing C2.
+      const result = await call(coder, 'send_report', {
+        taskId: '1',
+        summary: 'partial',
+        filesChanged: [],
+        testResults: '',
+        openIssues: '',
+        evidence: [
+          { criterionId: 'C1', evidence: { type: 'explanation', text: 'done' } },
+        ],
+        gitDiffSummary: 'diff --git a/x b/x\n+partial',
+      });
+      // The tool should return an error (isError flag).
+      expect(result.isError).toBe(true);
     } finally {
       await close();
     }

@@ -21,22 +21,32 @@ export function registerPlannerTools(server: McpServer, memory: Memory) {
   server.registerTool(
     'send_task',
     {
-      description: 'Create a new task (status: planned). Planner only.',
+      description:
+        'Create a new task (status: planned) with at least one acceptance criterion. Planner only.',
       inputSchema: z.object({
         title: z.string().describe('Task title'),
         body: z.string().describe('Task body in markdown'),
+        criteria: z
+          .array(
+            z.object({ text: z.string().describe('Acceptance criterion text') })
+          )
+          .min(1)
+          .describe('At least one acceptance criterion'),
       }),
     },
-    async ({ title, body }) => {
-      const id = await memory.sendTask(title, body);
-      return { content: [{ type: 'text', text: `Task ${id} created: ${title}` }] };
+    async ({ title, body, criteria }) => {
+      const id = await memory.sendTask(title, body, criteria);
+      return {
+        content: [{ type: 'text', text: `Task ${id} created: ${title}` }],
+      };
     }
   );
 
   server.registerTool(
     'check_inbox',
     {
-      description: 'List unanswered questions waiting for the planner.',
+      description:
+        'List unanswered questions and tasks awaiting review, with criteria and evidence.',
       inputSchema: z.object({}),
     },
     async () => {
@@ -48,7 +58,29 @@ export function registerPlannerTools(server: McpServer, memory: Memory) {
         } else {
           lines.push(`T${item.taskId} (in_review): ${item.title}`);
           if (item.report) {
-            lines.push(`  report ${item.report.id}: ${item.report.text}`);
+            lines.push(`  report ${item.report.id}:`);
+            if (item.report.gitDiffSummary) {
+              lines.push(`    git diff: ${item.report.gitDiffSummary}`);
+            }
+            if (item.report.criteria.length > 0) {
+              lines.push('    criteria:');
+              for (const c of item.report.criteria) {
+                lines.push(`      ${c.id}: ${c.text}`);
+                if (c.evidence) {
+                  if (c.evidence.type === 'command') {
+                    lines.push(
+                      `        command: ${c.evidence.command} exitCode: ${c.evidence.exitCode} output: ${c.evidence.output}`
+                    );
+                  } else {
+                    lines.push(
+                      `        explanation: ${c.evidence.text}`
+                    );
+                  }
+                } else {
+                  lines.push('        evidence: (none yet)');
+                }
+              }
+            }
           }
         }
       }

@@ -10,6 +10,34 @@ export const TaskStatus = z.enum([
 ]);
 export type TaskStatus = z.infer<typeof TaskStatus>;
 
+export const Criterion = z.object({
+  id: z.string().regex(/^C\d+$/).describe('Criterion id, e.g. "C1"'),
+  text: z.string().min(1).describe('Acceptance criterion text'),
+});
+export type Criterion = z.infer<typeof Criterion>;
+
+const CommandEvidence = z.object({
+  type: z.literal('command'),
+  command: z.string().min(1).describe('Command that was run'),
+  output: z.string().describe('Command output (may be empty)'),
+  exitCode: z.number().int().describe('Command exit code'),
+});
+const ExplanationEvidence = z.object({
+  type: z.literal('explanation'),
+  text: z.string().min(1).describe('Free-text explanation'),
+});
+export const Evidence = z.discriminatedUnion('type', [
+  CommandEvidence,
+  ExplanationEvidence,
+]);
+export type Evidence = z.infer<typeof Evidence>;
+
+export const CriterionEvidence = z.object({
+  criterionId: z.string().regex(/^C\d+$/).describe('Id of the criterion this evidence addresses'),
+  evidence: Evidence,
+});
+export type CriterionEvidence = z.infer<typeof CriterionEvidence>;
+
 export const StateSchema = z.object({
   spec: z
     .object({ id: z.string(), title: z.string(), link: z.string() })
@@ -20,6 +48,7 @@ export const StateSchema = z.object({
       title: z.string(),
       status: TaskStatus,
       link: z.string(),
+      criteria: z.array(Criterion).optional(),
     })
   ),
   questions: z.array(
@@ -40,6 +69,8 @@ export const StateSchema = z.object({
       id: z.string(),
       taskId: z.string(),
       link: z.string(),
+      evidence: z.array(CriterionEvidence).optional(),
+      gitDiffSummary: z.string().optional(),
     })
   ),
 });
@@ -76,24 +107,34 @@ export interface Storage {
   init: () => Promise<void>;
   getState: () => Promise<State>;
   saveSpec: (title: string, body: string) => Promise<void>;
-  sendTask: (title: string, body: string) => Promise<string>;
+  sendTask: (
+    title: string,
+    body: string,
+    criteria: Array<{ text: string }>
+  ) => Promise<string>;
   getTask: (
     taskId: string,
     role: 'planner' | 'coder'
-  ) => Promise<{ task: Task; reviewNotes: string | undefined }>;
+  ) => Promise<{
+    task: Task & { criteria: Criterion[] };
+    reviewNotes: string | undefined;
+    evidenceByCriterion: Record<string, CriterionEvidence>;
+  }>;
   sendReport: (
     taskId: string,
     summary: string,
     filesChanged: string[],
     testResults: string,
-    openIssues: string
+    openIssues: string,
+    evidence: Array<{ criterionId: string; evidence: Evidence }>,
+    gitDiffSummary: string
   ) => Promise<string>;
   reviewReport: (
     taskId: string,
     approve: boolean,
     notes?: string
   ) => Promise<string>;
-  checkInbox: () => Promise<Question[]>;
+  checkInbox: () => Promise<Array<{ id: string; text: string }>>;
   answerQuestion: (
     questionId: string,
     answer: string,

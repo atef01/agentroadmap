@@ -1,6 +1,16 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { StateSchema, EMPTY_STATE, type State, type Task, validateId, TaskStatus } from './types.js';
+import {
+  StateSchema,
+  EMPTY_STATE,
+  type State,
+  type Task,
+  type Criterion,
+  type CriterionEvidence,
+  type Evidence,
+  validateId,
+  TaskStatus,
+} from './types.js';
 import { FileLock } from './lock.js';
 import { atomicWrite, readJson, ensureDir } from './atomic.js';
 import { taskLink, questionLink, reportLink, renderGenerated } from './render.js';
@@ -18,7 +28,7 @@ async function readFileText(dir: string, rel: string): Promise<string> {
 }
 
 /**
- * Parse a task .md file written by renderTaskFile back into body + review notes.
+ * Parse a task .md file written by renderTaskFile back into body + review notes + criteria.
  * Format:
  *   # Task {id}
  *   (blank)
@@ -26,21 +36,53 @@ async function readFileText(dir: string, rel: string): Promise<string> {
  *   (blank)
  *   Status: {status}
  *   (blank)
+ *   Criteria:
+ *     C1: criterion text one
+ *     C2: criterion text two
+ *   (blank)
  *   {body...}
  *   [blank]
  *   Review notes: {notes}   (optional)
  */
-function parseTaskFile(raw: string): { body: string; reviewNotes: string | undefined } {
+function parseTaskFile(raw: string): {
+  body: string;
+  reviewNotes: string | undefined;
+  criteria: Criterion[];
+} {
   const lines = raw.split('\n');
-  // Header occupies lines 0..5 ('# Task', '', '## title', '', 'Status: x', '').
-  let bodyLines = lines.length > 6 ? lines.slice(6) : [];
+  let criteria: Criterion[] = [];
+  let bodyStart = 6; // header occupies lines 0..5 by default
+
+  // Find criteria block between header and body.
+  let i = 6;
+  if (lines[i] === 'Criteria:') {
+    i++;
+    const critLines: string[] = [];
+    while (i < lines.length && lines[i] !== '' && !lines[i].startsWith('Review notes:')) {
+      critLines.push(lines[i]);
+      i++;
+    }
+    const critId = /^C(\d+):\s+(.*)$/;
+    for (const cl of critLines) {
+      const m = cl.match(critId);
+      if (m) {
+        criteria.push({ id: `C${m[1]}`, text: m[2] });
+      }
+    }
+    bodyStart = i;
+  }
+
+  // Skip blank lines before body.
+  while (bodyStart < lines.length && lines[bodyStart] === '') bodyStart++;
+
+  let bodyLines = lines.slice(bodyStart);
   const notesIdx = bodyLines.findIndex((l) => l.startsWith('Review notes:'));
   let reviewNotes: string | undefined = undefined;
   if (notesIdx !== -1) {
     reviewNotes = bodyLines[notesIdx].slice('Review notes:'.length).trim();
     bodyLines = bodyLines.slice(0, notesIdx);
   }
-  return { body: bodyLines.join('\n').trimEnd(), reviewNotes };
+  return { body: bodyLines.join('\n').trimEnd(), reviewNotes, criteria };
 }
 
 /**
@@ -50,7 +92,6 @@ function parseTaskFile(raw: string): { body: string; reviewNotes: string | undef
  */
 function parseQuestionFile(raw: string): string {
   const lines = raw.split('\n');
-  // lines[0] = '# Question', lines[1] = '', body starts at line 2.
   let bodyLines = lines.length > 2 ? lines.slice(2) : [];
   const endIdx = bodyLines.findIndex(
     (l) => l.startsWith('**Answer:**') || l.startsWith('*Unanswered*')
@@ -61,12 +102,6 @@ function parseQuestionFile(raw: string): string {
 
 /**
  * Parse decisions.md into a list of { id, questionId, answer, reason }.
- * Format per entry:
- *   ## {id} (question {questionId})
- *   (blank)
- *   {answer}
- *   (blank)
- *   Reason: {reason}
  */
 function parseDecisionsFile(raw: string): Array<{ id: string; questionId: string; answer: string; reason: string }> {
   const entries: Array<{ id: string; questionId: string; answer: string; reason: string }> = [];
@@ -84,16 +119,30 @@ function renderSpecFile(title: string, body: string): string {
   return `# Spec\n\n## ${title}\n\n${body}\n`;
 }
 
-function renderTaskFile(task: Task, body: string, reviewNotes?: string): string {
+function renderCriteria(criteria: Criterion[]): string {
+  const lines: string[] = [];
+  for (const c of criteria) {
+    lines.push(`  ${c.id}: ${c.text}`);
+  }
+  return lines.join('\n');
+}
+
+function renderTaskFile(
+  task: Task & { criteria?: Criterion[] },
+  body: string,
+  reviewNotes?: string
+): string {
   const lines = [
     `# Task ${task.id}`,
     '',
     `## ${task.title}`,
     '',
     `Status: ${task.status}`,
-    '',
-    body,
   ];
+  if (task.criteria && task.criteria.length > 0) {
+    lines.push('', 'Criteria:', renderCriteria(task.criteria));
+  }
+  lines.push('', body);
   if (reviewNotes) {
     lines.push('', `Review notes: ${reviewNotes}`);
   }
@@ -112,13 +161,22 @@ function renderQuestionFile(text: string, answer?: string): string {
   return lines.join('\n');
 }
 
+function renderEvidence(ev: Evidence): string {
+  if (ev.type === 'command') {
+    return `command: ${ev.command}\nexitCode: ${ev.exitCode}\noutput:\n${ev.output}`;
+  }
+  return `explanation:\n${ev.text}`;
+}
+
 function renderReportFile(
   id: string,
   taskId: string,
   summary: string,
   filesChanged: string[],
   testResults: string,
-  openIssues: string
+  openIssues: string,
+  evidence: CriterionEvidence[],
+  gitDiffSummary: string
 ): string {
   const lines = [
     `# Report ${id}`,
@@ -140,14 +198,35 @@ function renderReportFile(
     `## Open issues`,
     '',
     openIssues,
-    '',
   ];
+  if (gitDiffSummary.trim()) {
+    lines.push('', `## Git diff`, '', gitDiffSummary);
+  }
+  if (evidence.length > 0) {
+    lines.push('', `## Evidence`);
+    for (const e of evidence) {
+      lines.push(
+        '',
+        `### ${e.criterionId}`,
+        '',
+        renderEvidence(e.evidence)
+      );
+    }
+  }
+  lines.push('');
   return lines.join('\n');
 }
 
 type ContentWrite = { rel: string; content: string; append?: boolean };
 
-type ReportInfo = { id: string; taskId: string; link: string; text: string };
+type ReportInfo = {
+  id: string;
+  taskId: string;
+  link: string;
+  text: string;
+  criteria: Array<{ id: string; text: string; evidence?: Evidence }>;
+  gitDiffSummary: string;
+};
 type InboxItem =
   | { kind: 'question'; id: string; text: string; link: string }
   | {
@@ -224,7 +303,11 @@ export class Memory {
     return StateSchema.parse(stored);
   }
 
-  private async readTaskBody(task: Task): Promise<{ body: string; reviewNotes: string | undefined }> {
+  private async readTaskBody(task: Task): Promise<{
+    body: string;
+    reviewNotes: string | undefined;
+    criteria: Criterion[];
+  }> {
     const raw = await readFileText(this.dir, task.link);
     return parseTaskFile(raw);
   }
@@ -239,14 +322,35 @@ export class Memory {
     });
   }
 
-  async sendTask(title: string, body: string): Promise<string> {
+  async sendTask(
+    title: string,
+    body: string,
+    criteria: Array<{ text: string }>
+  ): Promise<string> {
+    if (!criteria || criteria.length === 0) {
+      throw new Error(
+        'agentroadmap: a new task must have at least one acceptance criterion'
+      );
+    }
     return this.withLock(async (state) => {
       const id = (state.tasks.length + 1).toString();
       const link = taskLink(id);
-      state.tasks.push({ id, title, status: 'planned', link });
+      const taskCriteria: Criterion[] = criteria.map((c, i) => ({
+        id: `C${i + 1}`,
+        text: c.text,
+      }));
+      state.tasks.push({ id, title, status: 'planned', link, criteria: taskCriteria });
       return {
         result: id,
-        writes: [{ rel: link, content: renderTaskFile({ id, title, status: 'planned', link }, body) }],
+        writes: [
+          {
+            rel: link,
+            content: renderTaskFile(
+              { id, title, status: 'planned', link, criteria: taskCriteria },
+              body
+            ),
+          },
+        ],
       };
     });
   }
@@ -254,13 +358,28 @@ export class Memory {
   async getTask(
     taskId: string,
     role: 'planner' | 'coder'
-  ): Promise<{ task: Task & { body: string }; reviewNotes: string | undefined }> {
+  ): Promise<{
+    task: Task & { criteria: Criterion[] };
+    reviewNotes: string | undefined;
+    evidenceByCriterion: Record<string, CriterionEvidence>;
+  }> {
     validateId(taskId, 'task');
     return this.withLock(async (state) => {
       const task = state.tasks.find((t) => t.id === taskId);
       if (!task) throw new Error(`agentroadmap: no such task ${taskId}`);
 
-      const { body, reviewNotes } = await this.readTaskBody(task);
+      const { body, reviewNotes, criteria } = await this.readTaskBody(task);
+      const taskCriteria = criteria.length > 0 ? criteria : (task.criteria ?? []);
+
+      // Gather evidence for this task's criteria from its latest report.
+      const evidenceByCriterion: Record<string, CriterionEvidence> = {};
+      const reportsForTask = state.reports.filter((r) => r.taskId === taskId);
+      const latestReport = reportsForTask[reportsForTask.length - 1];
+      if (latestReport?.evidence) {
+        for (const e of latestReport.evidence) {
+          evidenceByCriterion[e.criterionId] = e;
+        }
+      }
 
       if (role === 'coder') {
         // Only the coder changes status: planned / changes_requested -> in_progress.
@@ -299,14 +418,31 @@ export class Memory {
         }
         task.status = 'in_progress';
         return {
-          result: { task: { ...task, body }, reviewNotes },
-          writes: [{ rel: task.link, content: renderTaskFile(task, body, reviewNotes) }],
+          result: {
+            task: { ...task, body, criteria: taskCriteria },
+            reviewNotes,
+            evidenceByCriterion,
+          },
+          writes: [
+            {
+              rel: task.link,
+              content: renderTaskFile(
+                { ...task, status: 'in_progress', criteria: taskCriteria },
+                body,
+                reviewNotes
+              ),
+            },
+          ],
         };
       }
 
       // planner: read-only, no status change.
       return {
-        result: { task: { ...task, body }, reviewNotes },
+        result: {
+          task: { ...task, body, criteria: taskCriteria },
+          reviewNotes,
+          evidenceByCriterion,
+        },
         writes: [],
       };
     });
@@ -317,7 +453,9 @@ export class Memory {
     summary: string,
     filesChanged: string[],
     testResults: string,
-    openIssues: string
+    openIssues: string,
+    evidence: Array<{ criterionId: string; evidence: Evidence }>,
+    gitDiffSummary: string
   ): Promise<string> {
     validateId(taskId, 'task');
     return this.withLock(async (state) => {
@@ -328,16 +466,89 @@ export class Memory {
           `agentroadmap: cannot send report for task ${taskId} in status ${task.status}; expected in_progress`
         );
       }
+      if (!gitDiffSummary.trim()) {
+        throw new Error(
+          `agentroadmap: git diff summary is required for task ${taskId}`
+        );
+      }
+
+      const taskCriteria = task.criteria ?? [];
+      // New tasks (with criteria) require evidence for every criterion.
+      if (taskCriteria.length > 0) {
+        const criterionIds = new Set(taskCriteria.map((c) => c.id));
+        const seenIds = new Set<string>();
+        for (const e of evidence) {
+          validateId(e.criterionId, 'criterion');
+          if (!criterionIds.has(e.criterionId)) {
+            throw new Error(
+              `agentroadmap: evidence references unknown criterion ${e.criterionId} for task ${taskId}`
+            );
+          }
+          if (seenIds.has(e.criterionId)) {
+            throw new Error(
+              `agentroadmap: duplicate evidence for criterion ${e.criterionId}`
+            );
+          }
+          seenIds.add(e.criterionId);
+          // Validate evidence values are not empty.
+          if (e.evidence.type === 'command') {
+            if (!e.evidence.command.trim()) {
+              throw new Error(
+                `agentroadmap: evidence for criterion ${e.criterionId} has an empty command`
+              );
+            }
+            if (!Number.isFinite(e.evidence.exitCode)) {
+              throw new Error(
+                `agentroadmap: evidence for criterion ${e.criterionId} has an invalid exit code`
+              );
+            }
+          } else {
+            if (!e.evidence.text.trim()) {
+              throw new Error(
+                `agentroadmap: evidence for criterion ${e.criterionId} has an empty explanation`
+              );
+            }
+          }
+        }
+        const missing = taskCriteria.filter((c) => !seenIds.has(c.id));
+        if (missing.length > 0) {
+          throw new Error(
+            `agentroadmap: report missing evidence for criteria: ${missing
+              .map((c) => c.id)
+              .join(', ')}`
+          );
+        }
+      }
+
       task.status = 'in_review';
       const id = (state.reports.length + 1).toString();
       const link = reportLink(id);
-      state.reports.push({ id, taskId, link });
+      const reportEvidence: CriterionEvidence[] = evidence.map((e) => ({
+        criterionId: e.criterionId,
+        evidence: e.evidence,
+      }));
+      state.reports.push({
+        id,
+        taskId,
+        link,
+        evidence: reportEvidence,
+        gitDiffSummary,
+      });
       return {
         result: id,
         writes: [
           {
             rel: link,
-            content: renderReportFile(id, taskId, summary, filesChanged, testResults, openIssues),
+            content: renderReportFile(
+              id,
+              taskId,
+              summary,
+              filesChanged,
+              testResults,
+              openIssues,
+              reportEvidence,
+              gitDiffSummary
+            ),
           },
           { rel: task.link, content: renderTaskFile(task, '') },
         ],
@@ -360,6 +571,27 @@ export class Memory {
         );
       }
       if (approve) {
+        const taskCriteria = task.criteria ?? [];
+        if (taskCriteria.length > 0) {
+          const reportsForTask = state.reports.filter(
+            (r) => r.taskId === taskId
+          );
+          const latestReport =
+            reportsForTask[reportsForTask.length - 1];
+          const seenIds = new Set(
+            (latestReport?.evidence ?? []).map((e) => e.criterionId)
+          );
+          const missing = taskCriteria.filter(
+            (c) => !seenIds.has(c.id)
+          );
+          if (missing.length > 0) {
+            throw new Error(
+              `agentroadmap: cannot approve task ${taskId}; missing evidence for criteria: ${missing
+                .map((c) => c.id)
+                .join(', ')}`
+            );
+          }
+        }
         task.status = 'done';
       } else {
         task.status = 'changes_requested';
@@ -393,7 +625,20 @@ export class Memory {
       let reportInfo: ReportInfo | undefined;
       if (report) {
         const text = await readFileText(this.dir, report.link);
-        reportInfo = { id: report.id, taskId: report.taskId, link: report.link, text };
+        // Build criteria with evidence from the report.
+        const taskCriteria = t.criteria ?? [];
+        const criteria = taskCriteria.map((c) => {
+          const ev = report.evidence?.find((e) => e.criterionId === c.id);
+          return { id: c.id, text: c.text, evidence: ev?.evidence };
+        });
+        reportInfo = {
+          id: report.id,
+          taskId: report.taskId,
+          link: report.link,
+          text,
+          criteria,
+          gitDiffSummary: report.gitDiffSummary ?? '',
+        };
       }
       items.push({
         kind: 'task_review',

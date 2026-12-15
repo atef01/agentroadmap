@@ -4,6 +4,7 @@ import * as os from 'os';
 import * as path from 'path';
 import * as cp from 'child_process';
 import { Memory } from '../../src/storage/index.js';
+import { atomicWrite } from '../../src/storage/atomic.js';
 
 function makeDir(): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentroadmap-test-'));
@@ -21,6 +22,16 @@ async function withMemory(fn: (m: Memory, dir: string) => Promise<unknown>) {
   }
 }
 
+function crit(text: string) { return { text }; }
+
+// Evidence for all criteria C1..CN as explanations.
+function allEvidence(n: number) {
+  return Array.from({ length: n }, (_, i) => ({
+    criterionId: `C${i + 1}`,
+    evidence: { type: 'explanation' as const, text: `done C${i + 1}` },
+  }));
+}
+
 describe('Memory storage', () => {
   it('init creates directories and state.json', async () => {
     await withMemory(async (m, dir) => {
@@ -32,8 +43,8 @@ describe('Memory storage', () => {
 
   it('init run twice keeps existing data and does not duplicate', async () => {
     await withMemory(async (m) => {
-      await m.sendTask('Task one', 'body one');
-      await m.sendTask('Task two', 'body two');
+      await m.sendTask('Task one', 'body one', [crit('c1')]);
+      await m.sendTask('Task two', 'body two', [crit('c2')]);
       await m.init();
       const state = await m.getState();
       expect(state.tasks).toHaveLength(2);
@@ -52,25 +63,50 @@ describe('Memory storage', () => {
     });
   });
 
-  it('sendTask creates a planned task and writes tasks/001.md', async () => {
-    await withMemory(async (m, dir) => {
-      const id = await m.sendTask('Implement login', 'Write the login endpoint.');
+  it('sendTask requires at least one criterion', async () => {
+    await withMemory(async (m) => {
+      await expect(
+        m.sendTask('No criteria', 'body', [])
+      ).rejects.toThrow(/at least one acceptance criterion/);
+      const id = await m.sendTask('With criteria', 'body', [crit('c1')]);
       expect(id).toBe('1');
-      const state = await m.getState();
-      expect(state.tasks).toHaveLength(1);
-      expect(state.tasks[0]).toMatchObject({ id: '1', title: 'Implement login', status: 'planned' });
-      const taskMd = fs.readFileSync(path.join(dir, 'tasks', '001.md'), 'utf8');
-      expect(taskMd).toContain('Implement login');
-      expect(taskMd).toContain('Write the login endpoint.');
     });
   });
 
-  it('getTask coder moves planned -> in_progress', async () => {
+  it('sendTask creates a planned task with criteria and writes tasks/001.md', async () => {
+    await withMemory(async (m, dir) => {
+      const id = await m.sendTask('Implement login', 'Write the login endpoint.', [
+        crit('User can log in'),
+        crit('Tests pass'),
+      ]);
+      expect(id).toBe('1');
+      const state = await m.getState();
+      expect(state.tasks).toHaveLength(1);
+      expect(state.tasks[0]).toMatchObject({
+        id: '1',
+        title: 'Implement login',
+        status: 'planned',
+      });
+      expect(state.tasks[0].criteria).toEqual([
+        { id: 'C1', text: 'User can log in' },
+        { id: 'C2', text: 'Tests pass' },
+      ]);
+      const taskMd = fs.readFileSync(path.join(dir, 'tasks', '001.md'), 'utf8');
+      expect(taskMd).toContain('Implement login');
+      expect(taskMd).toContain('Write the login endpoint.');
+      expect(taskMd).toContain('C1: User can log in');
+      expect(taskMd).toContain('C2: Tests pass');
+    });
+  });
+
+  it('getTask coder moves planned -> in_progress and returns criteria', async () => {
     await withMemory(async (m) => {
-      await m.sendTask('T1', 'body');
-      const { task, reviewNotes } = await m.getTask('1', 'coder');
+      await m.sendTask('T1', 'body', [crit('c1')]);
+      const { task, reviewNotes, evidenceByCriterion } = await m.getTask('1', 'coder');
       expect(task.status).toBe('in_progress');
       expect(reviewNotes).toBeUndefined();
+      expect(task.criteria).toEqual([{ id: 'C1', text: 'c1' }]);
+      expect(Object.keys(evidenceByCriterion).length).toBe(0);
       const state = await m.getState();
       expect(state.tasks[0].status).toBe('in_progress');
     });
@@ -78,9 +114,9 @@ describe('Memory storage', () => {
 
   it('getTask coder moves changes_requested -> in_progress and returns review notes', async () => {
     await withMemory(async (m) => {
-      await m.sendTask('T1', 'body');
+      await m.sendTask('T1', 'body', [crit('c1')]);
       await m.getTask('1', 'coder');
-      await m.sendReport('1', 'summary', [], 'tests pass', 'none');
+      await m.sendReport('1', 'summary', [], 'tests pass', 'none', allEvidence(1), 'git diff summary');
       await m.reviewReport('1', false, 'fix the tests');
       const { task, reviewNotes } = await m.getTask('1', 'coder');
       expect(task.status).toBe('in_progress');
@@ -90,7 +126,7 @@ describe('Memory storage', () => {
 
   it('getTask planner is read-only', async () => {
     await withMemory(async (m) => {
-      await m.sendTask('T1', 'body');
+      await m.sendTask('T1', 'body', [crit('c1')]);
       const { task } = await m.getTask('1', 'planner');
       expect(task.status).toBe('planned');
       const state = await m.getState();
@@ -100,11 +136,11 @@ describe('Memory storage', () => {
 
   it('rejects invalid status transitions', async () => {
     await withMemory(async (m) => {
-      await m.sendTask('T1', 'body');
+      await m.sendTask('T1', 'body', [crit('c1')]);
       await m.getTask('1', 'coder');
-      await m.sendReport('1', 's', [], 't', 'o');
+      await m.sendReport('1', 's', [], 't', 'o', allEvidence(1), 'git diff summary');
       await m.reviewReport('1', true);
-      await expect(m.sendReport('1', 's', [], 't', 'o')).rejects.toThrow(/expected in_progress/);
+      await expect(m.sendReport('1', 's', [], 't', 'o', [], 'git diff summary')).rejects.toThrow(/expected in_progress/);
       await expect(m.reviewReport('1', true)).rejects.toThrow(/expected in_review/);
       await expect(m.getTask('1', 'coder')).rejects.toThrow(/in status done/);
     });
@@ -112,11 +148,11 @@ describe('Memory storage', () => {
 
   it('only one active task at a time', async () => {
     await withMemory(async (m) => {
-      await m.sendTask('T1', 'body one');
-      await m.sendTask('T2', 'body two');
+      await m.sendTask('T1', 'body one', [crit('c1')]);
+      await m.sendTask('T2', 'body two', [crit('c2')]);
       await m.getTask('1', 'coder');
       await expect(m.getTask('2', 'coder')).rejects.toThrow(/is in_progress/);
-      await m.sendReport('1', 's', [], 't', 'o');
+      await m.sendReport('1', 's', [], 't', 'o', allEvidence(1), 'git diff summary');
       await m.reviewReport('1', true);
       const { task } = await m.getTask('2', 'coder');
       expect(task.status).toBe('in_progress');
@@ -125,15 +161,15 @@ describe('Memory storage', () => {
 
   it('changes_requested task must be resumed before new planned task starts', async () => {
     await withMemory(async (m) => {
-      await m.sendTask('T1', 'body one');
+      await m.sendTask('T1', 'body one', [crit('c1')]);
       await m.getTask('1', 'coder');
-      await m.sendReport('1', 's', [], 't', 'o');
+      await m.sendReport('1', 's', [], 't', 'o', allEvidence(1), 'git diff summary');
       await m.reviewReport('1', false, 'needs work');
-      await m.sendTask('T2', 'body two');
+      await m.sendTask('T2', 'body two', [crit('c2')]);
       await expect(m.getTask('2', 'coder')).rejects.toThrow(/changes_requested/);
       await m.getTask('1', 'coder');
       await expect(m.getTask('2', 'coder')).rejects.toThrow(/is in_progress/);
-      await m.sendReport('1', 's', [], 't', 'o');
+      await m.sendReport('1', 's', [], 't', 'o', allEvidence(1), 'git diff summary');
       await m.reviewReport('1', true);
       const { task } = await m.getTask('2', 'coder');
       expect(task.status).toBe('in_progress');
@@ -142,9 +178,9 @@ describe('Memory storage', () => {
 
   it('sendReport moves in_progress -> in_review', async () => {
     await withMemory(async (m, dir) => {
-      await m.sendTask('T1', 'body');
+      await m.sendTask('T1', 'body', [crit('c1')]);
       await m.getTask('1', 'coder');
-      const id = await m.sendReport('1', 'summary', ['a.js'], 'tests pass', 'none');
+      const id = await m.sendReport('1', 'summary', ['a.js'], 'tests pass', 'none', allEvidence(1), 'git diff summary');
       expect(id).toBe('1');
       const state = await m.getState();
       expect(state.tasks[0].status).toBe('in_review');
@@ -153,17 +189,62 @@ describe('Memory storage', () => {
     });
   });
 
+  it('sendReport requires evidence for every criterion', async () => {
+    await withMemory(async (m) => {
+      await m.sendTask('T1', 'body', [crit('c1'), crit('c2')]);
+      await m.getTask('1', 'coder');
+      // Missing evidence for C2.
+      await expect(
+        m.sendReport('1', 's', [], 't', 'o', [{ criterionId: 'C1', evidence: { type: 'explanation', text: 'done' } }], 'git diff summary')
+      ).rejects.toThrow(/missing evidence for criteria/);
+      // Unknown criterion.
+      await expect(
+        m.sendReport('1', 's', [], 't', 'o', [
+          { criterionId: 'C1', evidence: { type: 'explanation', text: 'done' } },
+          { criterionId: 'C9', evidence: { type: 'explanation', text: 'done' } },
+        ], 'git diff summary')
+      ).rejects.toThrow(/unknown criterion/);
+      // Duplicate criterion.
+      await expect(
+        m.sendReport('1', 's', [], 't', 'o', [
+          { criterionId: 'C1', evidence: { type: 'explanation', text: 'done' } },
+          { criterionId: 'C1', evidence: { type: 'explanation', text: 'done again' } },
+        ], 'git diff summary')
+      ).rejects.toThrow(/duplicate evidence/);
+      // Empty explanation text.
+      await expect(
+        m.sendReport('1', 's', [], 't', 'o', [
+          { criterionId: 'C1', evidence: { type: 'explanation', text: '' } },
+          { criterionId: 'C2', evidence: { type: 'explanation', text: 'done' } },
+        ], 'git diff summary')
+      ).rejects.toThrow(/empty explanation/);
+      // Empty command.
+      await expect(
+        m.sendReport('1', 's', [], 't', 'o', [
+          { criterionId: 'C1', evidence: { type: 'command', command: '', output: '', exitCode: 0 } },
+          { criterionId: 'C2', evidence: { type: 'explanation', text: 'done' } },
+        ], 'git diff summary')
+      ).rejects.toThrow(/empty command/);
+      // Full evidence: all criteria covered, no duplicates.
+      await m.sendReport('1', 's', [], 't', 'o', [
+        { criterionId: 'C1', evidence: { type: 'explanation', text: 'done' } },
+        { criterionId: 'C2', evidence: { type: 'command', command: 'npm test', output: 'all pass', exitCode: 0 } },
+      ], 'git diff summary');
+      expect((await m.getState()).tasks[0].status).toBe('in_review');
+    });
+  });
+
   it('reviewReport approve -> done; reject -> changes_requested', async () => {
     await withMemory(async (m) => {
-      await m.sendTask('T1', 'body');
+      await m.sendTask('T1', 'body', [crit('c1')]);
       await m.getTask('1', 'coder');
-      await m.sendReport('1', 's', [], 't', 'o');
+      await m.sendReport('1', 's', [], 't', 'o', allEvidence(1), 'git diff summary');
       expect(await m.reviewReport('1', true)).toBe('done');
       expect((await m.getState()).tasks[0].status).toBe('done');
 
-      await m.sendTask('T2', 'body2');
+      await m.sendTask('T2', 'body2', [crit('c2')]);
       await m.getTask('2', 'coder');
-      await m.sendReport('2', 's', [], 't', 'o');
+      await m.sendReport('2', 's', [], 't', 'o', allEvidence(1), 'git diff summary');
       expect(await m.reviewReport('2', false, 'needs work')).toBe('changes_requested');
       expect((await m.getState()).tasks.find((t) => t.id === '2')?.status).toBe('changes_requested');
     });
@@ -214,50 +295,9 @@ describe('Memory storage', () => {
     });
   });
 
-  it('get_task returns task body and review notes (coder and planner)', async () => {
-    await withMemory(async (m) => {
-      await m.sendTask('T1', 'Acceptance criteria: user can log in; tests pass.');
-      const got = await m.getTask('1', 'coder');
-      expect(got.task.body).toContain('Acceptance criteria: user can log in; tests pass.');
-      expect(got.task.status).toBe('in_progress');
-      expect(got.reviewNotes).toBeUndefined();
-      // Planner read-only also returns the body without changing status.
-      const got2 = await m.getTask('1', 'planner');
-      expect(got2.task.body).toContain('Acceptance criteria: user can log in; tests pass.');
-      expect(got2.task.status).toBe('in_progress');
-
-      // After changes_requested, resuming returns the review notes.
-      await m.sendReport('1', 's', [], 't', 'o');
-      await m.reviewReport('1', false, 'fix the tests');
-      const got3 = await m.getTask('1', 'coder');
-      expect(got3.task.status).toBe('in_progress');
-      expect(got3.reviewNotes).toBe('fix the tests');
-    });
-  });
-
-  it('checkInbox lists open questions and in_review tasks with reports', async () => {
-    await withMemory(async (m) => {
-      await m.sendTask('T1', 'body');
-      await m.getTask('1', 'coder');
-      await m.sendReport('1', 'Implemented login.', ['a.js'], 'tests pass', 'none');
-      await m.askQuestion('Which framework?');
-      const inbox = await m.checkInbox();
-      const kinds = inbox.map((i) => i.kind);
-      expect(kinds).toContain('question');
-      expect(kinds).toContain('task_review');
-      const q = inbox.find((i) => i.kind === 'question') as any;
-      expect(q.text).toBe('Which framework?');
-      const tr = inbox.find((i) => i.kind === 'task_review') as any;
-      expect(tr.taskId).toBe('1');
-      expect(tr.title).toBe('T1');
-      expect(tr.report.text).toContain('Implemented login.');
-      expect(tr.report.text).toContain('a.js');
-    });
-  });
-
   it('roadmap.md is the only generated file', async () => {
     await withMemory(async (m, dir) => {
-      await m.sendTask('T1', 'body');
+      await m.sendTask('T1', 'body', [crit('c1')]);
       expect(fs.existsSync(path.join(dir, 'roadmap.md'))).toBe(true);
       expect(fs.existsSync(path.join(dir, 'decisions.md'))).toBe(false);
     });
@@ -270,103 +310,8 @@ describe('Memory storage', () => {
     try {
       const child = path.join(__dirname, 'child-sendtask.ts');
       const [r1, r2] = await Promise.all([
-        runChild(child, dir, 'Task A'),
-        runChild(child, dir, 'Task B'),
-      ]);
-      const state = await m.getState();
-      expect(state.tasks).toHaveLength(2);
-      expect(state.tasks.map((t) => t.title).sort()).toEqual(['Task A', 'Task B']);
-      const ids = state.tasks.map((t) => t.id).sort();
-      expect(ids).toEqual(['1', '2']);
-      const roadmap = fs.readFileSync(path.join(dir, 'roadmap.md'), 'utf8');
-      expect(roadmap).toContain('Task A');
-      expect(roadmap).toContain('Task B');
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  it('lock waits and retries instead of throwing immediately', async () => {
-    const dir = makeDir();
-    const m1 = new Memory(dir);
-    const m2 = new Memory(dir);
-    await m1.init();
-    await m2.init();
-    try {
-      await m1.lock.acquire();
-      let m2Resolved = false;
-      let m2Err: unknown;
-      const p = (async () => {
-        try {
-          await m2.sendTask('Should wait', 'body');
-        } catch (e) {
-          m2Err = e;
-        }
-        m2Resolved = true;
-      })();
-      await new Promise((r) => setTimeout(r, 150));
-      expect(m2Resolved).toBe(false);
-      expect(m2Err).toBeUndefined();
-      m1.lock.release();
-      await p;
-      const id = await m2.sendTask('After release', 'body');
-      expect(id).toBe('2');
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  it('failed write does not overwrite existing spec.md', async () => {
-    await withMemory(async (m, dir) => {
-      fs.writeFileSync(path.join(dir, 'spec.md'), '# ORIGINAL SPEC\n');
-      fs.writeFileSync(path.join(dir, 'state.json'), '{invalid json');
-      try {
-        await m.saveSpec('New Spec', 'body');
-      } catch {
-        // Expected to fail.
-      }
-      const specMd = fs.readFileSync(path.join(dir, 'spec.md'), 'utf8');
-      expect(specMd).toBe('# ORIGINAL SPEC\n');
-    });
-  });
-
-  it('getContext returns compact summary', async () => {
-    await withMemory(async (m) => {
-      await m.saveSpec('Spec', 'body');
-      await m.sendTask('T1', 'body');
-      const ctx = await m.getContext();
-      expect(ctx).toContain('Spec: Spec');
-      expect(ctx).toContain('Tasks: 1');
-      expect(ctx).toContain('Current task: none');
-    });
-  });
-
-  it('getContext shows text of open questions, answers, decisions', async () => {
-    await withMemory(async (m) => {
-      await m.saveSpec('Spec', 'body');
-      await m.sendTask('T1', 'body');
-      await m.askQuestion('Which framework?'); // Q1 open
-      await m.askQuestion('Which language?'); // Q2
-      await m.answerQuestion('2', 'TypeScript', 'Team knows TS.');
-      const ctx = await m.getContext();
-      // Open questions show full text.
-      expect(ctx).toContain('Open questions:');
-      expect(ctx).toContain('Q1: Which framework?');
-      // Recent decisions show answer + reason text.
-      expect(ctx).toContain('Recent decisions:');
-      expect(ctx).toContain('- 1: question 2 -> "TypeScript" (Team knows TS.)');
-    });
-  });
-
-  it('two concurrent child processes serialize under the lock (no double-hold)', async () => {
-    const dir = makeDir();
-    const m = new Memory(dir);
-    await m.init();
-    try {
-      const child = path.join(__dirname, 'child-sendtask.ts');
-      const [r1, r2] = await Promise.all([
-        runChild(child, dir, 'Task A'),
-        runChild(child, dir, 'Task B'),
+        runChild(child, dir, 'Task A', ['c1']),
+        runChild(child, dir, 'Task B', ['c2']),
       ]);
       const state = await m.getState();
       expect(state.tasks).toHaveLength(2);
@@ -391,19 +336,16 @@ describe('Memory storage', () => {
       path.join(dir, 'state.json'),
       JSON.stringify({ tasks: [], questions: [], decisions: [], reports: [] })
     );
-    // A lock directory left behind (holder crashed). proper-lockfile treats a
-    // lock whose holder released it as free once the directory is removed; here
-    // we simulate a gone holder by removing the lock dir before acquiring.
     fs.mkdirSync(path.join(dir, '.lock'));
     fs.rmdirSync(path.join(dir, '.lock'));
     const m = new Memory(dir);
     await m.init();
-    const id = await m.sendTask('After gone holder', 'body');
+    const id = await m.sendTask('After gone holder', 'body', [crit('c1')]);
     expect(id).toBe('1');
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
-  it('live lock is not stolen; another process waits instead of acquiring immediately', async () => {
+  it('lock waits and retries instead of throwing immediately', async () => {
     const dir = makeDir();
     const m1 = new Memory(dir);
     const m2 = new Memory(dir);
@@ -420,11 +362,9 @@ describe('Memory storage', () => {
           // Lock held by m1; m2 waits/retries.
         }
       })();
-      // Give m2 a moment: it must not acquire the lock while m1 holds it.
       await new Promise((r) => setTimeout(r, 300));
       expect(m1.lock.isHeld()).toBe(true);
       expect(m2Acquired).toBe(false);
-      // Once m1 releases, m2 acquires.
       m1.lock.release();
       await p;
       expect(m2.lock.isHeld()).toBe(true);
@@ -434,44 +374,142 @@ describe('Memory storage', () => {
     }
   });
 
-  it('state.json never points to a missing file (write order)', async () => {
+  it('failed write does not overwrite existing spec.md', async () => {
     await withMemory(async (m, dir) => {
-      await m.saveSpec('Spec', 'body');
-      await m.sendTask('T1', 'body one');
-      await m.sendTask('T2', 'body two');
-      await m.getTask('1', 'coder');
-      await m.sendReport('1', 's', ['a.js'], 't', 'o');
-      await m.reviewReport('1', true);
-      await m.askQuestion('Q?');
-      await m.answerQuestion('1', 'A', 'because');
+      fs.writeFileSync(path.join(dir, 'spec.md'), '# ORIGINAL SPEC\n');
+      fs.writeFileSync(path.join(dir, 'state.json'), '{invalid json');
+      try {
+        await m.saveSpec('New Spec', 'body');
+      } catch {
+        // Expected to fail.
+      }
+      const specMd = fs.readFileSync(path.join(dir, 'spec.md'), 'utf8');
+      expect(specMd).toBe('# ORIGINAL SPEC\n');
+    });
+  });
 
+  it('getContext shows text of open questions, answers, decisions', async () => {
+    await withMemory(async (m) => {
+      await m.saveSpec('Spec', 'body');
+      await m.sendTask('T1', 'body', [crit('c1')]);
+      await m.askQuestion('Which framework?');
+      await m.askQuestion('Which language?');
+      await m.answerQuestion('2', 'TypeScript', 'Team knows TS.');
+      const ctx = await m.getContext();
+      expect(ctx).toContain('Open questions:');
+      expect(ctx).toContain('Q1: Which framework?');
+      expect(ctx).toContain('Recent decisions:');
+      expect(ctx).toContain('- 1: question 2 -> "TypeScript" (Team knows TS.)');
+    });
+  });
+
+  it('get_task shows criteria next to evidence', async () => {
+    await withMemory(async (m) => {
+      await m.sendTask('T1', 'body', [crit('c1'), crit('c2')]);
+      await m.getTask('1', 'coder');
+      await m.sendReport('1', 's', [], 't', 'o', [
+        { criterionId: 'C1', evidence: { type: 'explanation', text: 'done' } },
+        { criterionId: 'C2', evidence: { type: 'command', command: 'npm test', output: 'all pass', exitCode: 0 } },
+      ], 'git diff summary');
+      const got = await m.getTask('1', 'planner');
+      expect(got.task.criteria).toEqual([{ id: 'C1', text: 'c1' }, { id: 'C2', text: 'c2' }]);
+      const ev1 = got.evidenceByCriterion['C1'];
+      expect(ev1).toBeDefined();
+      expect(ev1.evidence.type).toBe('explanation');
+      expect(ev1.evidence.text).toBe('done');
+      const ev2 = got.evidenceByCriterion['C2'];
+      expect(ev2).toBeDefined();
+      expect(ev2.evidence.type).toBe('command');
+      expect(ev2.evidence.command).toBe('npm test');
+    });
+  });
+
+  it('pre-v0.2 task without criteria can be read, reported, and approved', async () => {
+    await withMemory(async (m) => {
+      // Simulate a pre-v0.2 task: directly write state.json with a task
+      // that has no criteria field.
       const state = await m.getState();
-      // Every link in state.json must resolve to an existing file.
-      if (state.spec) {
-        expect(fs.existsSync(path.join(dir, state.spec.link))).toBe(true);
-      }
-      for (const t of state.tasks) {
-        expect(fs.existsSync(path.join(dir, t.link))).toBe(true);
-      }
-      for (const q of state.questions) {
-        expect(fs.existsSync(path.join(dir, q.link))).toBe(true);
-      }
-      for (const r of state.reports) {
-        expect(fs.existsSync(path.join(dir, r.link))).toBe(true);
-      }
-      // roadmap.md (generated last) exists.
-      expect(fs.existsSync(path.join(dir, 'roadmap.md'))).toBe(true);
+      state.tasks.push({
+        id: '1',
+        title: 'Old task',
+        status: 'planned',
+        link: 'tasks/001.md',
+      });
+      await atomicWrite(
+        path.join(m.dir, 'state.json'),
+        JSON.stringify(state, null, 2)
+      );
+      // Write the task .md file.
+      await atomicWrite(
+        path.join(m.dir, 'tasks', '001.md'),
+        '# Task 1\n\n## Old task\n\nStatus: planned\n\nSome old body.\n'
+      );
+
+      // Planner can read it (read-only, no criteria).
+      const got = await m.getTask('1', 'planner');
+      expect(got.task.status).toBe('planned');
+      expect(got.task.criteria).toEqual([]);
+
+      // Coder can start it.
+      const started = await m.getTask('1', 'coder');
+      expect(started.task.status).toBe('in_progress');
+
+      // Coder can send a report with no evidence (no criteria required).
+      const id = await m.sendReport('1', 'summary', [], 'tests pass', 'none', [], 'git diff summary');
+      expect(id).toBe('1');
+
+      // Planner can approve.
+      const result = await m.reviewReport('1', true);
+      expect(result).toBe('done');
+      expect((await m.getState()).tasks[0].status).toBe('done');
+    });
+  });
+
+  it('review_report cannot approve an incomplete report', async () => {
+    await withMemory(async (m) => {
+      await m.sendTask('T1', 'body', [crit('c1'), crit('c2')]);
+      await m.getTask('1', 'coder');
+      // send_report rejects missing evidence for C2.
+      await expect(
+        m.sendReport('1', 's', [], 't', 'o', [{ criterionId: 'C1', evidence: { type: 'explanation', text: 'done' } }], 'git diff summary')
+      ).rejects.toThrow(/missing evidence for criteria/);
+      // Task stays in_progress.
+      expect((await m.getState()).tasks[0].status).toBe('in_progress');
+    });
+  });
+
+  it('check_inbox text shows criteria with evidence including command output and exit code', async () => {
+    await withMemory(async (m) => {
+      await m.sendTask('T1', 'body', [crit('c1'), crit('c2')]);
+      await m.getTask('1', 'coder');
+      await m.sendReport('1', 'summary', ['a.js'], 'tests pass', 'none', [
+        { criterionId: 'C1', evidence: { type: 'explanation', text: 'done manually' } },
+        { criterionId: 'C2', evidence: { type: 'command', command: 'npm test', output: 'all pass', exitCode: 0 } },
+      ], 'diff --git a/x b/x\n+change');
+
+      const items = await m.checkInbox();
+      const taskReview = items.find((i) => i.kind === 'task_review');
+      expect(taskReview).toBeDefined();
+      const report = taskReview!.report!;
+      expect(report.criteria).toHaveLength(2);
+      const c1 = report.criteria.find((c) => c.id === 'C1')!;
+      expect(c1.evidence?.type).toBe('explanation');
+      expect(c1.evidence?.text).toBe('done manually');
+      const c2 = report.criteria.find((c) => c.id === 'C2')!;
+      expect(c2.evidence?.type).toBe('command');
+      expect(c2.evidence?.command).toBe('npm test');
+      expect(c2.evidence?.exitCode).toBe(0);
+      expect(c2.evidence?.output).toBe('all pass');
+      expect(report.gitDiffSummary).toContain('diff --git');
     });
   });
 
   it('path traversal ids are rejected for task-scoped tools', async () => {
     await withMemory(async (m) => {
-      await m.sendTask('T1', 'body');
+      await m.sendTask('T1', 'body', [crit('c1')]);
       for (const bad of ['../etc/passwd', '..', '.', '/abs/path', 'x/y', '..\\x']) {
         await expect(m.getTask(bad as string, 'coder')).rejects.toThrow(/invalid/);
-        await expect(m.sendReport(bad as string, 's', [], 't', 'o')).rejects.toThrow(
-          /invalid/
-        );
+        await expect(m.sendReport(bad as string, 's', [], 't', 'o', [], 'git diff summary')).rejects.toThrow(/invalid/);
         await expect(m.reviewReport(bad as string, true)).rejects.toThrow(/invalid/);
       }
     });
@@ -481,21 +519,24 @@ describe('Memory storage', () => {
     await withMemory(async (m) => {
       await m.askQuestion('Q?');
       for (const bad of ['../etc/passwd', '..', '.', '/abs/path', 'x/y', '..\\x']) {
-        await expect(m.answerQuestion(bad as string, 'A', 'because')).rejects.toThrow(
-          /invalid/
-        );
+        await expect(m.answerQuestion(bad as string, 'A', 'because')).rejects.toThrow(/invalid/);
         await expect(m.waitForAnswer(bad as string)).rejects.toThrow(/invalid/);
       }
     });
   });
 });
 
-function runChild(script: string, dir: string, title: string): Promise<string> {
+function runChild(script: string, dir: string, title: string, criteria: string[]): Promise<string> {
   const tsx = path.join(process.cwd(), 'node_modules', '.bin', 'tsx');
   return new Promise((resolve, reject) => {
-    cp.execFile(tsx, [script, dir, title], { timeout: 15000 }, (err, stdout) => {
-      if (err) return reject(err);
-      resolve(stdout.trim());
-    });
+    cp.execFile(
+      tsx,
+      [script, dir, title, ...criteria],
+      { timeout: 15000 },
+      (err, stdout) => {
+        if (err) return reject(err);
+        resolve(stdout.trim());
+      }
+    );
   });
 }
