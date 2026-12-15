@@ -64,14 +64,16 @@ Quit Claude Desktop, then add the planner entry printed by `init` to its config 
 Use full paths to Node and to the CLI, because desktop apps may not see your shell's `PATH`. Reopen the app and ask it to list the agentroadmap tools.
  
 ### 4. Run your first task
- 
+
 | Who | What you type |
 |---|---|
 | Planner | Save a spec for a greeting script and send it as a task with acceptance criteria. |
-| Coder | Do the next agentroadmap task. |
-| Planner | Check the inbox. Answer questions or review the report. |
- 
-If the planner requests changes, tell the coder to do the next task again. You still type these short prompts: the server cannot wake an agent by itself.
+| Coder | `next` — pick up the next planned task. |
+| Planner | `check` — answer inbox questions and review pending reports. |
+
+`next` and `check` are short instructions, not new tools. The coder acts on `next` by calling the existing `get_task` tool; the planner acts on `check` by calling the existing `check_inbox`, `answer_question`, and `review_report` tools (also exposed as the `check` MCP prompt). No new `next` tool is added.
+
+If the planner requests changes, tell the coder to `next` again. You still type these short prompts: the server cannot wake an agent by itself.
  
 ## Task status
  
@@ -92,6 +94,8 @@ Only one task is active at a time.
 | Coder | `ask_question`, `wait_for_answer`, `send_report` |
  
 `wait_for_answer` waits up to 50 seconds, then returns `pending`. The planner also has a `check` MCP prompt.
+
+Short instructions: the coder acts on `next` via the existing `get_task` tool; the planner acts on `check` via the existing `check_inbox`, `answer_question`, and `review_report` tools (also exposed as the `check` MCP prompt). No new `next` tool is added.
  
 ## Project memory
  

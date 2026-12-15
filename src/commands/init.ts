@@ -10,6 +10,12 @@ The agentroadmap shared mailbox is active. Follow these rules:
 2. Ask questions with \`ask_question\`, never in the terminal.
 3. When a task is finished, call \`send_report\` with real test results.
 4. Never mark your own work as done; the planner reviews and approves reports.
+5. On \`next\`: call \`get_task\` for the next planned task (respecting the
+   single-active-task rule: only one task may be in_progress or in_review at a
+   time). Start work and move it to in_progress.
+6. On \`check\` (planner only): call \`check_inbox\`, answer unanswered questions
+   (asking the human for product decisions), and review reports against
+   acceptance criteria before approving.
 <!-- end agentroadmap coder instructions -->
 `;
 
@@ -18,10 +24,23 @@ function appendMarkedBlock(filePath: string, block: string): void {
   if (fs.existsSync(filePath)) {
     existing = fs.readFileSync(filePath, 'utf8');
   }
-  const marker = '<!-- agentroadmap coder instructions -->';
-  if (existing.includes(marker)) return; // idempotent: never duplicate
+  const startMarker = '<!-- agentroadmap coder instructions -->';
+  const endMarker = '<!-- end agentroadmap coder instructions -->';
   const trimmed = block.trim();
-  const content = existing ? `${existing.trimEnd()}\n\n${trimmed}\n` : `${trimmed}\n`;
+  const startIdx = existing.indexOf(startMarker);
+  const endIdx = startIdx >= 0 ? existing.indexOf(endMarker, startIdx) : -1;
+  let content: string;
+  if (startIdx >= 0 && endIdx >= 0) {
+    // Replace the existing block in place, leaving surrounding text untouched.
+    const end = endIdx + endMarker.length;
+    content = existing.slice(0, startIdx) + trimmed + existing.slice(end);
+    // Normalize blank lines around the replaced block.
+    content = content.replace(/\n{3,}/g, '\n\n').trimEnd() + '\n';
+  } else if (existing) {
+    content = `${existing.trimEnd()}\n\n${trimmed}\n`;
+  } else {
+    content = `${trimmed}\n`;
+  }
   fs.writeFileSync(filePath, content);
 }
 

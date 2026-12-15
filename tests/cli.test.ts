@@ -197,4 +197,54 @@ describe('CLI as child process', () => {
     // Claude Code / Desktop use JSON mcpServers entries.
     expect(output).toContain(`"command": "${process.execPath}"`);
   });
+
+  it('init AGENTS.md block includes next and check instructions', async () => {
+    const project = makeProjectDir();
+    await init({ project });
+    const agentsMd = fs.readFileSync(path.join(project, 'AGENTS.md'), 'utf8');
+    expect(agentsMd).toContain('agentroadmap coder instructions');
+    expect(agentsMd).toContain('On `next`:');
+    expect(agentsMd).toContain('get_task');
+    expect(agentsMd).toContain('single-active-task');
+    expect(agentsMd).toContain('On `check`');
+    expect(agentsMd).toContain('check_inbox');
+  });
+
+  it('init AGENTS.md block is idempotent (no duplication)', async () => {
+    const project = makeProjectDir();
+    await init({ project });
+    await init({ project });
+    const agentsMd = fs.readFileSync(path.join(project, 'AGENTS.md'), 'utf8');
+    const startMarker = '<!-- agentroadmap coder instructions -->';
+    const endMarker = '<!-- end agentroadmap coder instructions -->';
+    expect((agentsMd.match(new RegExp(startMarker, 'g')) || []).length).toBe(1);
+    expect((agentsMd.match(new RegExp(endMarker, 'g')) || []).length).toBe(1);
+  });
+
+  it('init AGENTS.md block updates existing block without touching other text', async () => {
+    const project = makeProjectDir();
+    // Pre-existing AGENTS.md with custom text and an OLD block (no next/check).
+    const oldBlock = `
+<!-- agentroadmap coder instructions -->
+The agentroadmap shared mailbox is active. Follow these rules:
+
+1. Always call \`get_context\` first to understand the project state.
+<!-- end agentroadmap coder instructions -->
+`;
+    fs.writeFileSync(
+      path.join(project, 'AGENTS.md'),
+      '# My Project\n\nCustom notes here.\n' + oldBlock
+    );
+    await init({ project });
+    const agentsMd = fs.readFileSync(path.join(project, 'AGENTS.md'), 'utf8');
+    expect(agentsMd).toContain('# My Project');
+    expect(agentsMd).toContain('Custom notes here.');
+    expect(agentsMd).toContain('On `next`:');
+    expect(agentsMd).toContain('get_task');
+    expect(agentsMd).toContain('On `check`');
+    expect(agentsMd).toContain('check_inbox');
+    // Old block replaced, not duplicated.
+    const startMarker = '<!-- agentroadmap coder instructions -->';
+    expect((agentsMd.match(new RegExp(startMarker, 'g')) || []).length).toBe(1);
+  });
 });
