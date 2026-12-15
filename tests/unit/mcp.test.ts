@@ -104,6 +104,33 @@ describe('MCP role-scoped tools', () => {
     }
   });
 
+  it('planner tool descriptions mention check_inbox and send_task behavior', async () => {
+    const dir = makeDir();
+    const memory = new Memory(dir);
+    await memory.init();
+    const handler = createMcpHandler(createMcpFactory('planner', memory));
+    const transport = new StreamableHTTPClientTransport(new URL('http://test.local/mcp'), {
+      fetch: (url: URL, init?: RequestInit) =>
+        handler.fetch(new Request(url.href, init)),
+    });
+    const client = new Client(
+      { name: 'test-harness', version: '1.0.0' },
+      { versionNegotiation: { mode: 'auto' } }
+    );
+    await client.connect(transport);
+    try {
+      const result = await client.listTools();
+      const byName = Object.fromEntries(result.tools.map((t) => [t.name, t]));
+      expect(byName.check_inbox.description).toContain('criteria and evidence');
+      expect(byName.check_inbox.description).toContain('"check"');
+      expect(byName.send_task.description).toContain('at least one acceptance criterion');
+    } finally {
+      await client.close();
+      await handler.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('planner server advertises instructions; coder does not', async () => {
     for (const role of ['planner', 'coder'] as const) {
       const dir = makeDir();

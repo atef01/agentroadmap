@@ -48,7 +48,7 @@ export function registerCoderTools(server: McpServer, memory: Memory) {
     'send_report',
     {
       description:
-        'Send a task report with evidence for each acceptance criterion. Moves task to in_review.',
+        'Send a task report with evidence for each acceptance criterion (criterionId matches a criterion id). Include gitDiffSummary of changes made. Moves task to in_review.',
       inputSchema: z.object({
         taskId: z.string().describe('Task id, e.g. "1"'),
         summary: z.string().describe('Report summary'),

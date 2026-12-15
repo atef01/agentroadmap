@@ -22,7 +22,7 @@ export function registerPlannerTools(server: McpServer, memory: Memory) {
     'send_task',
     {
       description:
-        'Create a new task (status: planned) with at least one acceptance criterion. Planner only.',
+        'Create a new task (status: planned). Requires at least one acceptance criterion. Planner only.',
       inputSchema: z.object({
         title: z.string().describe('Task title'),
         body: z.string().describe('Task body in markdown'),
@@ -46,7 +46,7 @@ export function registerPlannerTools(server: McpServer, memory: Memory) {
     'check_inbox',
     {
       description:
-        'List unanswered questions and tasks awaiting review, with criteria and evidence.',
+        'List open coder questions and tasks awaiting review, each with its report, criteria and evidence. Call this first when the human says "check". Planner only.',
       inputSchema: z.object({}),
     },
     async () => {
@@ -115,7 +115,8 @@ export function registerPlannerTools(server: McpServer, memory: Memory) {
   server.registerTool(
     'review_report',
     {
-      description: 'Approve or request changes to a coder report.',
+      description:
+        'Approve or request changes to a coder report. Approve only when every criterion has convincing evidence. Notes are required when requesting changes.',
       inputSchema: z.object({
         taskId: z.string().describe('Task id, e.g. "1"'),
         approve: z.boolean().describe('true to approve, false to request changes'),

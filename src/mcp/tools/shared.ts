@@ -22,7 +22,7 @@ export function registerSharedTools(server: McpServer, memory: Memory, role: Rol
     'get_task',
     {
       description:
-        'Get a task by id. Coder-only: moves planned / changes_requested to in_progress and returns review notes. Planner: read-only. Includes criteria and evidence.',
+        'Get a task by id. Coder-only: moves planned / changes_requested to in_progress and returns review notes. Planner: read-only. Includes criteria and evidence keyed by criterion id.',
       inputSchema: z.object({
         taskId: z.string().describe('Task id, e.g. "1"'),
       }),
