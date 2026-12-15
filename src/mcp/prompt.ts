@@ -26,7 +26,12 @@ export function registerCheckPrompt(server: McpServer) {
    - Compare the report with the task's acceptance criteria.
    - If evidence (test results, files changed) is missing, ask for it instead of approving.
    - Only approve when the report genuinely satisfies the acceptance criteria.
-   - If not satisfied, call \`review_report\` with approve=false and specific notes.
+    - If not satisfied, call \`review_report\` with approve=false and specific notes.
+
+3. Writes staged by the planner while the gate is on (send_task, save_spec,
+   answer_question, review_report) wait for local approval. Run
+   \`agentroadmap pending\` to list them, then \`agentroadmap approve <id>\` or
+   \`agentroadmap reject <id>\` to apply or discard them interactively.
 
 Use \`get_context\` for a compact view of spec, tasks, current task, latest report, and recent decisions.`,
           },

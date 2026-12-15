@@ -135,7 +135,19 @@ agentroadmap status --project /path/to/your-project
 ```
 
 Prints a compact summary: task counts by status, the current task, open questions, and the latest report. Use it to check where a project stands without opening `.agentroadmap/`.
- 
+
+## Planner approval gate
+
+When the gate is on (`agentroadmap start --require-approval` or stdio `--require-approval`), planner writes that the coder consumes are held outside the project instead of being applied immediately:
+
+- `send_task`, `save_spec`, `answer_question`, `review_report`
+
+Staged items live outside the project folder (never in `.agentroadmap/`), so `get_task`, `get_context`, `roadmap.md` and `decisions.md` do not contain them. Run `agentroadmap pending` to see the full content of each staged item. Then run `agentroadmap approve <id>` or `agentroadmap reject <id>` to apply or discard it interactively.
+
+Both `approve` and `reject` require an interactive TTY and the gate passphrase, which is set once with `agentroadmap gate setup`. The passphrase is stored only as a scrypt hash outside the project (0600); the staging directory is 0700 and staged files are 0600. Approve/reject never accept the passphrase as an argument or environment variable, and never print it. Failed attempts are rate-limited with a delay and a lockout after repeated failures.
+
+The gate is a **guardrail, not a sandbox**: it gates writes at the planner boundary, but the coder should still run with its own approval prompts on and review what it executes. Existing local HTTP and stdio behavior is unchanged without `--require-approval`.
+
 ## Safety and limits
  
 - Local only. Do not expose the server publicly: there is no login yet.

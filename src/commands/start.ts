@@ -10,12 +10,14 @@ const DEFAULT_PORT = 3721;
 export interface StartOptions {
   port?: string;
   project?: string;
+  requireApproval?: boolean;
 }
 
 export async function start(opts: StartOptions = {}): Promise<void> {
   const port = Number(opts.port ?? DEFAULT_PORT);
   const project = path.resolve(opts.project ?? process.cwd());
   const agentDir = path.join(project, '.agentroadmap');
+  const requireApproval = opts.requireApproval ?? false;
 
   if (!fs.existsSync(agentDir)) {
     console.error(
@@ -24,8 +26,8 @@ export async function start(opts: StartOptions = {}): Promise<void> {
     process.exit(1);
   }
 
-  const plannerMemory = new Memory(agentDir);
-  const coderMemory = new Memory(agentDir);
+  const plannerMemory = new Memory(agentDir, { requireApproval });
+  const coderMemory = new Memory(agentDir, { requireApproval });
   await plannerMemory.init();
   await coderMemory.init();
 

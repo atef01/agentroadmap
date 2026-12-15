@@ -7,6 +7,7 @@ import { Memory } from '../storage/index.js';
 export interface StdioOptions {
   role: string;
   project: string;
+  requireApproval?: boolean;
 }
 
 export async function stdio(opts: StdioOptions): Promise<void> {
@@ -21,7 +22,7 @@ export async function stdio(opts: StdioOptions): Promise<void> {
     process.exit(1);
   }
 
-  const memory = new Memory(agentDir);
+  const memory = new Memory(agentDir, { requireApproval: opts.requireApproval ?? false });
   await memory.init();
 
   // serveStdio writes MCP messages to stdout. All logs go to stderr only so

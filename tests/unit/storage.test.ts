@@ -5,6 +5,11 @@ import * as path from 'path';
 import * as cp from 'child_process';
 import { Memory } from '../../src/storage/index.js';
 import { atomicWrite } from '../../src/storage/atomic.js';
+import { Staging } from '../../src/storage/staging.js';
+import { confirmGate, contentHash } from '../../src/util/confirm.js';
+import { setupPassphrase, verifyPassphrase, MAX_FAILURES } from '../../src/util/gate.js';
+import { approve } from '../../src/commands/approve.js';
+import { reject } from '../../src/commands/reject.js';
 
 function makeDir(): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentroadmap-test-'));
@@ -523,6 +528,373 @@ describe('Memory storage', () => {
         await expect(m.waitForAnswer(bad as string)).rejects.toThrow(/invalid/);
       }
     });
+  });
+});
+
+describe('Approval gate (requireApproval)', () => {
+  function makeProject(): { project: string; mdir: string; stageDir: string } {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentroadmap-gate-'));
+    const project = path.join(root, 'proj');
+    fs.mkdirSync(project, { recursive: true });
+    const mdir = path.join(project, '.agentroadmap');
+    const stageDir = path.join(root, 'stage');
+    return { project, mdir, stageDir };
+  }
+
+  function cleanup(p: { project: string; stageDir: string }) {
+    fs.rmSync(p.project, { recursive: true, force: true });
+    fs.rmSync(p.stageDir, { recursive: true, force: true });
+  }
+
+  function crit(text: string) { return { text }; }
+
+  it('stages a task outside the project; project contains no pending text', async () => {
+    const fx = makeProject();
+    try {
+      const m = new Memory(fx.mdir, { requireApproval: true, stageDir: fx.stageDir });
+      await m.init();
+      const id = await m.sendTask('Secret task', 'do something secret', [crit('c1')]);
+      expect(id).toMatch(/^S\d{3}$/);
+
+      // Not in project state.
+      const state = await m.getState();
+      expect(state.tasks).toEqual([]);
+      expect(state.spec).toBeUndefined();
+
+      // No task file written into the project (init creates empty dirs only).
+      const tasksDir = path.join(fx.mdir, 'tasks');
+      const taskFiles = fs.existsSync(tasksDir)
+        ? fs.readdirSync(tasksDir).filter((f) => f.endsWith('.md'))
+        : [];
+      expect(taskFiles).toEqual([]);
+      expect(fs.existsSync(path.join(fx.mdir, 'spec.md'))).toBe(false);
+
+      // Staging lives outside the project (.agentroadmap).
+      expect(fx.stageDir).not.toContain(fx.project);
+      const items = await Staging.forProject(fx.project, { stageDir: fx.stageDir }).list();
+      expect(items).toHaveLength(1);
+      expect(items[0].id).toBe(id);
+      expect(items[0].status).toBe('pending_approval');
+
+      // Scanning the whole project folder finds no pending text.
+      let projectText = '';
+      (function scan(dir: string) {
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+          const full = path.join(dir, entry.name);
+          if (entry.isDirectory()) scan(full);
+          else projectText += fs.readFileSync(full, 'utf8') + '\n';
+        }
+      })(fx.project);
+      expect(projectText).not.toContain('Secret task');
+      expect(projectText).not.toContain('do something secret');
+      expect(projectText).not.toContain('pending_approval');
+    } finally {
+      cleanup(fx);
+    }
+  });
+
+  it('stages save_spec outside the project', async () => {
+    const fx = makeProject();
+    try {
+      const m = new Memory(fx.mdir, { requireApproval: true, stageDir: fx.stageDir });
+      await m.init();
+      await m.saveSpec('Secret spec', 'hidden body');
+      const state = await m.getState();
+      expect(state.spec).toBeUndefined();
+      expect(fs.existsSync(path.join(fx.mdir, 'spec.md'))).toBe(false);
+      const items = await Staging.forProject(fx.project, { stageDir: fx.stageDir }).list();
+      expect(items[0].type).toBe('spec');
+    } finally {
+      cleanup(fx);
+    }
+  });
+
+  it('stages answer_question outside the project', async () => {
+    const fx = makeProject();
+    try {
+      const m = new Memory(fx.mdir, { requireApproval: true, stageDir: fx.stageDir });
+      await m.init();
+      await m.askQuestion('Which framework?');
+      await m.answerQuestion('1', 'React', 'popular');
+      const state = await m.getState();
+      expect(state.decisions).toEqual([]);
+      const items = await Staging.forProject(fx.project, { stageDir: fx.stageDir }).list();
+      expect(items[0].type).toBe('answer');
+    } finally {
+      cleanup(fx);
+    }
+  });
+
+  it('stages review_report outside the project', async () => {
+    const fx = makeProject();
+    try {
+      const m = new Memory(fx.mdir, { requireApproval: true, stageDir: fx.stageDir });
+      await m.init();
+      await m.sendTask('T1', 'body', [crit('c1')]);
+      // With the gate on, sendTask stages; the task is not planned, so sendReport
+      // (which requires in_progress) cannot run yet. review_report stages directly.
+      await m.reviewReport('1', false, 'needs work');
+      const state = await m.getState();
+      expect(state.tasks).toEqual([]);
+      const items = await Staging.forProject(fx.project, { stageDir: fx.stageDir }).list();
+      expect(items.some((i) => i.type === 'review')).toBe(true);
+    } finally {
+      cleanup(fx);
+    }
+  });
+
+  it('get_context and roadmap do not contain staged items', async () => {
+    const fx = makeProject();
+    try {
+      const m = new Memory(fx.mdir, { requireApproval: true, stageDir: fx.stageDir });
+      await m.init();
+      await m.sendTask('Hidden task', 'hidden body', [crit('c1')]);
+      await m.saveSpec('Hidden spec', 'hidden body');
+      const context = await m.getContext();
+      expect(context).not.toContain('Hidden task');
+      expect(context).not.toContain('Hidden spec');
+      const roadmapPath = path.join(fx.mdir, 'roadmap.md');
+      if (fs.existsSync(roadmapPath)) {
+        expect(fs.readFileSync(roadmapPath, 'utf8')).not.toContain('Hidden task');
+      }
+    } finally {
+      cleanup(fx);
+    }
+  });
+
+  it('approve applies a staged task into the project as planned', async () => {
+    const fx = makeProject();
+    try {
+      const m = new Memory(fx.mdir, { requireApproval: true, stageDir: fx.stageDir });
+      await m.init();
+      const stagedId = await m.sendTask('To approve', 'body', [crit('c1')]);
+      const staging = Staging.forProject(fx.project, { stageDir: fx.stageDir });
+      await staging.init();
+      const item = await staging.get(stagedId);
+      expect(item).toBeDefined();
+      expect(item!.status).toBe('pending_approval');
+      // Simulate approve: read staged content, apply to project with ungated memory.
+      const p = item!.payload as Record<string, unknown>;
+      const plain = new Memory(fx.mdir, { stageDir: fx.stageDir });
+      await plain.init();
+      await plain.sendTask(p.title as string, p.body as string, p.criteria as Array<{ text: string }>);
+      await staging.apply(stagedId);
+
+      const state = await plain.getState();
+      expect(state.tasks).toHaveLength(1);
+      expect(state.tasks[0].title).toBe('To approve');
+      expect(state.tasks[0].status).toBe('planned');
+      expect(fs.existsSync(path.join(fx.mdir, 'tasks', '001.md'))).toBe(true);
+    } finally {
+      cleanup(fx);
+    }
+  });
+
+  it('reject discards a staged item without touching the project', async () => {
+    const fx = makeProject();
+    try {
+      const m = new Memory(fx.mdir, { requireApproval: true, stageDir: fx.stageDir });
+      await m.init();
+      await m.sendTask('To reject', 'body', [crit('c1')]);
+      const { Staging } = await import('../../src/storage/staging.js');
+      const staging = Staging.forProject(fx.project, { stageDir: fx.stageDir });
+      await staging.init();
+      const items = await staging.list();
+      expect(items).toHaveLength(1);
+      await staging.reject(items[0].id);
+      const after = await staging.list();
+      expect(after).toHaveLength(0);
+      const state = await m.getState();
+      expect(state.tasks).toEqual([]);
+    } finally {
+      cleanup(fx);
+    }
+  });
+
+  it('without requireApproval, behavior is unchanged (task is planned)', async () => {
+    const fx = makeProject();
+    try {
+      const m = new Memory(fx.mdir, { stageDir: fx.stageDir });
+      await m.init();
+      const id = await m.sendTask('Normal task', 'body', [crit('c1')]);
+      expect(id).toBe('1');
+      const state = await m.getState();
+      expect(state.tasks).toHaveLength(1);
+      expect(state.tasks[0].status).toBe('planned');
+      expect(fs.existsSync(path.join(fx.mdir, 'tasks', '001.md'))).toBe(true);
+      // No staging dir created.
+      expect(fs.existsSync(fx.stageDir)).toBe(false);
+    } finally {
+      cleanup(fx);
+    }
+  });
+});
+
+describe('confirmGate', () => {
+  it('refuses when stdin is not a TTY', async () => {
+    await expect(
+      confirmGate(
+        { isTTY: false, write: () => {}, readLine: () => Promise.resolve('') },
+        { content: 'x', contentHash: 'h' }
+      )
+    ).rejects.toThrow(/interactive terminal/);
+  });
+
+  async function runConfirmGate(mode: 'match' | 'mismatch') {
+    const writes: string[] = [];
+    let callCount = 0;
+    const io = {
+      isTTY: true,
+      write: (t: string) => writes.push(t),
+      readLine: async () => {
+        callCount++;
+        const code = writes
+          .map((w) => w.match(/Confirmation code: ([A-Z0-9]+)/))
+          .find((m) => !!m)?.[1];
+        const hash = writes
+          .map((w) => w.match(/Content hash \(sha256\): ([a-f0-9]+)/))
+          .find((m) => !!m)?.[1];
+        if (callCount === 1) {
+          return mode === 'match' ? (code ?? '') : 'WRONG-CODE';
+        }
+        return mode === 'match' ? (hash ?? '') : 'WRONG-HASH';
+      },
+    };
+    const ok = await confirmGate(io, { content: 'hello', contentHash: contentHash('hello') });
+    return { ok, writes };
+  }
+
+  it('returns true when code and hash match', async () => {
+    const { ok } = await runConfirmGate('match');
+    expect(ok).toBe(true);
+  });
+
+  it('returns false when code or hash mismatch', async () => {
+    const { ok } = await runConfirmGate('mismatch');
+    expect(ok).toBe(false);
+  });
+});
+
+describe('Gate passphrase', () => {
+  function makeGate(): { stageDir: string; project: string } {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentroadmap-gate-'));
+    const project = path.join(root, 'proj');
+    fs.mkdirSync(project, { recursive: true });
+    const stageDir = path.join(root, 'stage');
+    return { stageDir, project };
+  }
+  function cleanup(g: { stageDir: string; project: string }) {
+    fs.rmSync(g.project, { recursive: true, force: true });
+    fs.rmSync(g.stageDir, { recursive: true, force: true });
+  }
+
+  it('setup then verify correct passphrase returns true', async () => {
+    const g = makeGate();
+    try {
+      await setupPassphrase(g.stageDir, 's3cr3t-pass');
+      expect(await verifyPassphrase(g.stageDir, 's3cr3t-pass')).toBe(true);
+    } finally {
+      cleanup(g);
+    }
+  });
+
+  it('verify wrong passphrase counts failures and locks out', async () => {
+    const g = makeGate();
+    try {
+      await setupPassphrase(g.stageDir, 'correct-pass');
+      for (let i = 1; i < MAX_FAILURES; i++) {
+        await expect(verifyPassphrase(g.stageDir, 'wrong')).rejects.toThrow(
+          /incorrect passphrase/
+        );
+      }
+      await expect(verifyPassphrase(g.stageDir, 'wrong')).rejects.toThrow(/locked/);
+    } finally {
+      cleanup(g);
+    }
+  });
+
+  it('staging directory is 0700 and staged files are 0600', async () => {
+    const g = makeGate();
+    try {
+      const mdir = path.join(g.project, '.agentroadmap');
+      const m = new Memory(mdir, { requireApproval: true, stageDir: g.stageDir });
+      await m.init();
+      await m.sendTask('T1', 'body', [{ text: 'c1' }]);
+      const st = fs.statSync(g.stageDir);
+      expect((st.mode & 0o777).toString(8)).toBe('700');
+      const staging = Staging.forProject(g.project, { stageDir: g.stageDir });
+      await staging.init();
+      const items = await staging.list();
+      expect(items).toHaveLength(1);
+      const fileStat = fs.statSync(path.join(staging.dir, `${items[0].id}.json`));
+      expect((fileStat.mode & 0o777).toString(8)).toBe('600');
+      const indexStat = fs.statSync(path.join(staging.dir, 'index.json'));
+      expect((indexStat.mode & 0o777).toString(8)).toBe('600');
+    } finally {
+      cleanup(g);
+    }
+  });
+
+  function fakeTTYIO(passphrase: string) {
+    const writes: string[] = [];
+    return {
+      isTTY: true,
+      write: (t: string) => writes.push(t),
+      readLine: async () => {
+        const last = writes[writes.length - 1] ?? '';
+        if (/Gate passphrase:/.test(last)) return passphrase;
+        const codeLine = writes.find((w) => /Confirmation code:/.test(w));
+        const m = codeLine ? codeLine.match(/Confirmation code: ([A-Z0-9]+)/) : null;
+        return m ? m[1] : '';
+      },
+      close: () => {},
+    };
+  }
+
+  it('stale staged review is rejected with a clear message', async () => {
+    const g = makeGate();
+    try {
+      await setupPassphrase(g.stageDir, 'pass');
+      const mdir = path.join(g.project, '.agentroadmap');
+      const m = new Memory(mdir, { requireApproval: true, stageDir: g.stageDir });
+      await m.init();
+      // Stage a review for a task that is not in_review (does not exist).
+      const stagedId = await m.reviewReport('1', false, 'needs work');
+      const io = fakeTTYIO('pass');
+      await expect(
+        approve({ id: stagedId, project: g.project, stageDir: g.stageDir }, io)
+      ).rejects.toThrow(/stale staged review/);
+      const items = await Staging.forProject(g.project, { stageDir: g.stageDir }).list();
+      expect(items).toHaveLength(0);
+    } finally {
+      cleanup(g);
+    }
+  });
+
+  it('stale staged answer is rejected with a clear message', async () => {
+    const g = makeGate();
+    try {
+      await setupPassphrase(g.stageDir, 'pass');
+      const mdir = path.join(g.project, '.agentroadmap');
+      // Apply the first answer with an ungated memory so a decision exists.
+      const applied = new Memory(mdir, { stageDir: g.stageDir });
+      await applied.init();
+      await applied.askQuestion('Q?');
+      await applied.answerQuestion('1', 'first', 'because');
+      // Stage a second answer with the gated memory.
+      const gated = new Memory(mdir, { requireApproval: true, stageDir: g.stageDir });
+      await gated.init();
+      await gated.answerQuestion('1', 'second', 'because');
+      const stagedId = (await Staging.forProject(g.project, { stageDir: g.stageDir }).list())[0].id;
+      const io = fakeTTYIO('pass');
+      await expect(
+        approve({ id: stagedId, project: g.project, stageDir: g.stageDir }, io)
+      ).rejects.toThrow(/stale staged answer/);
+      const items = await Staging.forProject(g.project, { stageDir: g.stageDir }).list();
+      expect(items).toHaveLength(0);
+    } finally {
+      cleanup(g);
+    }
   });
 });
 

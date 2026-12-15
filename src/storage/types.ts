@@ -3,10 +3,12 @@ import * as z from 'zod/v4';
 
 export const TaskStatus = z.enum([
   'planned',
+  'pending_approval',
   'in_progress',
   'in_review',
   'done',
   'changes_requested',
+  'rejected',
 ]);
 export type TaskStatus = z.infer<typeof TaskStatus>;
 

@@ -4,6 +4,10 @@ import { init } from './commands/init.js';
 import { start } from './commands/start.js';
 import { stdio } from './commands/stdio.js';
 import { status } from './commands/status.js';
+import { pending } from './commands/pending.js';
+import { approve } from './commands/approve.js';
+import { reject } from './commands/reject.js';
+import { gateSetup } from './commands/gate.js';
 
 const MIN_NODE = '22.19.0';
 function parseVersion(v: string): number[] {
@@ -45,6 +49,7 @@ program
   .description('Run Streamable HTTP on 127.0.0.1: /mcp/planner and /mcp/coder')
   .option('--port <number>', 'Port to listen on (default: 3721)', '3721')
   .option('--project <path>', 'Project directory (default: cwd)')
+  .option('--require-approval', 'Gate planner writes behind local approve/reject')
   .action((opts) => start(opts));
 
 program
@@ -52,6 +57,7 @@ program
   .description('Run the same tools over stdio (one role per process)')
   .requiredOption('--role <planner|coder>', 'Agent role')
   .requiredOption('--project <path>', 'Project directory')
+  .option('--require-approval', 'Gate planner writes behind local approve/reject')
   .action((opts) => stdio(opts));
 
 program
@@ -59,6 +65,30 @@ program
   .description('Print a compact project status summary')
   .option('--project <path>', 'Project directory (default: cwd)')
   .action((opts) => status(opts));
+
+program
+  .command('pending')
+  .description('List staged items awaiting local approval (with full content)')
+  .option('--project <path>', 'Project directory (default: cwd)')
+  .action((opts) => pending(opts));
+
+program
+  .command('approve <id>')
+  .description('Approve a staged item (interactive TTY: confirmation code + content hash)')
+  .option('--project <path>', 'Project directory (default: cwd)')
+  .action((opts) => approve(opts));
+
+program
+  .command('reject <id>')
+  .description('Reject a staged item (interactive TTY: passphrase + confirmation code)')
+  .option('--project <path>', 'Project directory (default: cwd)')
+  .action((opts) => reject(opts));
+
+program
+  .command('gate setup')
+  .description('Set the gate passphrase (stored as scrypt hash outside the project)')
+  .option('--project <path>', 'Project directory (default: cwd)')
+  .action((opts) => gateSetup(opts));
 
 program.parseAsync(process.argv).catch((err: Error) => {
   console.error(`agentroadmap: ${err.message}`);

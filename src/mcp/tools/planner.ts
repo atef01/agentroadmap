@@ -128,6 +128,16 @@ export function registerPlannerTools(server: McpServer, memory: Memory) {
     },
     async ({ taskId, approve, notes }) => {
       const result = await memory.reviewReport(taskId, approve, notes);
+      if (result.startsWith('S')) {
+        return {
+          content: [
+            {
+              type: 'text',
+              text: `Task ${taskId} review staged for approval as ${result}. Run 'agentroadmap approve ${result}' to apply.`,
+            },
+          ],
+        };
+      }
       if (result === 'done') {
         return { content: [{ type: 'text', text: `Task ${taskId} report approved -> done` }] };
       }

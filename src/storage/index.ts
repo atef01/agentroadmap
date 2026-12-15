@@ -14,6 +14,7 @@ import {
 import { FileLock } from './lock.js';
 import { atomicWrite, readJson, ensureDir } from './atomic.js';
 import { taskLink, questionLink, reportLink, renderGenerated } from './render.js';
+import { Staging } from './staging.js';
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -238,15 +239,34 @@ type InboxItem =
       report?: ReportInfo;
     };
 
+export interface MemoryOptions {
+  requireApproval?: boolean;
+  stageDir?: string;
+}
+
 export class Memory {
   readonly dir: string;
   private statePath: string;
   readonly lock: FileLock;
+  readonly requireApproval: boolean;
+  private stagingDir: string | undefined;
+  private stagingCache: Staging | null = null;
 
-  constructor(dir: string) {
+  constructor(dir: string, opts: MemoryOptions = {}) {
     this.dir = dir;
     this.statePath = path.join(dir, 'state.json');
     this.lock = new FileLock(dir);
+    this.requireApproval = opts.requireApproval ?? false;
+    this.stagingDir = opts.stageDir;
+  }
+
+  private staging(): Staging {
+    if (!this.stagingCache) {
+      this.stagingCache = Staging.forProject(path.dirname(this.dir), {
+        stageDir: this.stagingDir,
+      });
+    }
+    return this.stagingCache;
   }
 
   async init(): Promise<void> {
@@ -258,6 +278,9 @@ export class Memory {
     const existing = await readJson<State>(this.statePath);
     if (!existing) {
       await atomicWrite(this.statePath, JSON.stringify(EMPTY_STATE, null, 2));
+    }
+    if (this.requireApproval) {
+      await this.staging().init();
     }
   }
 
@@ -313,6 +336,14 @@ export class Memory {
   }
 
   async saveSpec(title: string, body: string): Promise<void> {
+    if (this.requireApproval) {
+      await this.staging().stage({
+        type: 'spec',
+        operation: 'save_spec',
+        payload: { title, body },
+      });
+      return;
+    }
     await this.withLock(async (state) => {
       state.spec = { id: 'spec', title, link: 'spec.md' };
       return {
@@ -331,6 +362,14 @@ export class Memory {
       throw new Error(
         'agentroadmap: a new task must have at least one acceptance criterion'
       );
+    }
+    if (this.requireApproval) {
+      const id = await this.staging().stage({
+        type: 'task',
+        operation: 'send_task',
+        payload: { title, body, criteria, status: 'pending_approval' },
+      });
+      return id;
     }
     return this.withLock(async (state) => {
       const id = (state.tasks.length + 1).toString();
@@ -561,6 +600,14 @@ export class Memory {
     approve: boolean,
     notes?: string
   ): Promise<string> {
+    if (this.requireApproval) {
+      const id = await this.staging().stage({
+        type: 'review',
+        operation: 'review_report',
+        payload: { taskId, approve, notes },
+      });
+      return id;
+    }
     validateId(taskId, 'task');
     return this.withLock(async (state) => {
       const task = state.tasks.find((t) => t.id === taskId);
@@ -657,6 +704,14 @@ export class Memory {
     answer: string,
     reason: string
   ): Promise<void> {
+    if (this.requireApproval) {
+      await this.staging().stage({
+        type: 'answer',
+        operation: 'answer_question',
+        payload: { questionId, answer, reason },
+      });
+      return;
+    }
     validateId(questionId, 'question');
     await this.withLock(async (state) => {
       const q = state.questions.find((q) => q.id === questionId);
