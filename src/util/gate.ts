@@ -53,7 +53,7 @@ export async function verifyPassphrase(stageDir: string, passphrase: string): Pr
   const now = Date.now();
   if (state.lockedUntil > now) {
     throw new Error(
-      `agentroadmap: gate locked. Try again in ${Math.ceil((state.lockedUntil - now) / 1000)}s.`
+      `gate locked. Try again in ${Math.ceil((state.lockedUntil - now) / 1000)}s.`
     );
   }
   let hash = '';

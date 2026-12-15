@@ -2,6 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { Staging } from '../storage/staging.js';
 import { verifyPassphrase } from '../util/gate.js';
+import { readPassphrase } from '../util/passphrase.js';
 import {
   confirmGate,
   contentHash,
@@ -19,17 +20,10 @@ function hashPreview(hash: string): string {
   return hash.slice(0, 8);
 }
 
-async function readPassphrase(
-  io: ConfirmGateIO,
-  prompt: string
-): Promise<string> {
-  io.write(prompt);
-  return (await io.readLine()).trim();
-}
-
 export async function reject(
   opts: RejectOptions,
-  io?: ConfirmGateIO
+  io?: ConfirmGateIO,
+  readPassphraseFn: (prompt: string) => Promise<string> = readPassphrase
 ): Promise<void> {
   const project = path.resolve(opts.project ?? process.cwd());
   const stageDir = opts.stageDir ?? path.join(process.cwd(), '.agentroadmap-staging');
@@ -45,7 +39,7 @@ export async function reject(
   if (!gateIo.isTTY) {
     throw new Error('agentroadmap: reject requires an interactive terminal (TTY)');
   }
-  const passphrase = await readPassphrase(gateIo, 'Gate passphrase: ');
+  const passphrase = await readPassphraseFn('Gate passphrase: ');
   await verifyPassphrase(stageDir, passphrase);
 
   const item = await staging.get(opts.id);

@@ -848,6 +848,7 @@ describe('Gate passphrase', () => {
         return m ? m[1] : '';
       },
       close: () => {},
+      readPassphrase: async () => passphrase,
     };
   }
 
@@ -862,7 +863,7 @@ describe('Gate passphrase', () => {
       const stagedId = await m.reviewReport('1', false, 'needs work');
       const io = fakeTTYIO('pass');
       await expect(
-        approve({ id: stagedId, project: g.project, stageDir: g.stageDir }, io)
+        approve({ id: stagedId, project: g.project, stageDir: g.stageDir }, io, io.readPassphrase)
       ).rejects.toThrow(/stale staged review/);
       const items = await Staging.forProject(g.project, { stageDir: g.stageDir }).list();
       expect(items).toHaveLength(0);
@@ -888,7 +889,7 @@ describe('Gate passphrase', () => {
       const stagedId = (await Staging.forProject(g.project, { stageDir: g.stageDir }).list())[0].id;
       const io = fakeTTYIO('pass');
       await expect(
-        approve({ id: stagedId, project: g.project, stageDir: g.stageDir }, io)
+        approve({ id: stagedId, project: g.project, stageDir: g.stageDir }, io, io.readPassphrase)
       ).rejects.toThrow(/stale staged answer/);
       const items = await Staging.forProject(g.project, { stageDir: g.stageDir }).list();
       expect(items).toHaveLength(0);

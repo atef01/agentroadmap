@@ -84,8 +84,11 @@ program
   .option('--project <path>', 'Project directory (default: cwd)')
   .action((opts) => reject(opts));
 
-program
-  .command('gate setup')
+const gate = program
+  .command('gate')
+  .description('Gate passphrase management (setup passphrase for approve/reject)');
+gate
+  .command('setup')
   .description('Set the gate passphrase (stored as scrypt hash outside the project)')
   .option('--project <path>', 'Project directory (default: cwd)')
   .action((opts) => gateSetup(opts));
