@@ -1,3 +1,4 @@
+![agentroadmap](assets/cover.jpeg)
 # agentroadmap
  
 A local MCP server that gives a planner (chat agent) and a coder (CLI agent) a shared mailbox and project memory. They exchange specs, tasks, questions, answers and reports without you copying and pasting them. It calls no LLM API.
