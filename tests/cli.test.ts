@@ -5,6 +5,7 @@ import * as os from 'os';
 import * as path from 'path';
 import http from 'node:http';
 import { init } from '../src/commands/init.js';
+import { status } from '../src/commands/status.js';
 
 const BIN = path.join(process.cwd(), 'dist', 'index.js');
 
@@ -246,5 +247,67 @@ The agentroadmap shared mailbox is active. Follow these rules:
     // Old block replaced, not duplicated.
     const startMarker = '<!-- agentroadmap coder instructions -->';
     expect((agentsMd.match(new RegExp(startMarker, 'g')) || []).length).toBe(1);
+  });
+
+  it('status prints a compact summary for an initialized project', async () => {
+    const project = makeProjectDir();
+    await init({ project });
+    const logs: string[] = [];
+    const origLog = console.log;
+    console.log = (msg: string) => logs.push(msg);
+    try {
+      await status({ project });
+    } finally {
+      console.log = origLog;
+    }
+    const output = logs.join('\n');
+    expect(output).toContain(`agentroadmap status for ${project}`);
+    expect(output).toContain('Tasks: 0');
+    expect(output).toContain('Current task: none');
+    expect(output).toContain('Open questions: 0');
+    expect(output).toContain('Latest report: none');
+  });
+
+  it('status shows tasks, current task, open questions, and latest report', async () => {
+    const project = makeProjectDir();
+    await init({ project });
+    const { Memory } = await import('../src/storage/index.js');
+    const mem = new Memory(path.join(project, '.agentroadmap'));
+    await mem.init();
+    await mem.sendTask('Add login', 'Implement login.', [{ text: 'User can log in' }]);
+    await mem.sendTask('Build API', 'Build the API.', [{ text: 'Endpoint works' }]);
+    await mem.getTask('1', 'coder');
+    await mem.askQuestion('Which framework?');
+
+    const logs: string[] = [];
+    const origLog = console.log;
+    console.log = (msg: string) => logs.push(msg);
+    try {
+      await status({ project });
+    } finally {
+      console.log = origLog;
+    }
+    const output = logs.join('\n');
+    expect(output).toContain('Tasks: 2');
+    expect(output).toContain('planned: 1');
+    expect(output).toContain('in_progress: 1');
+    expect(output).toContain('Current task: 1 Add login [in_progress]');
+    expect(output).toContain('Open questions: 1');
+    expect(output).toContain('Q1');
+    expect(output).toContain('Latest report: none');
+  });
+
+  it('status errors when .agentroadmap is missing', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentroadmap-status-missing-'));
+    dirs.push(root);
+    // No .agentroadmap/ at all.
+    let threw = false;
+    try {
+      await status({ project: root });
+    } catch {
+      threw = true;
+    }
+    expect(threw).toBe(true);
+    try { fs.rmSync(root, { recursive: true, force: true }); } catch { /* ignore */ }
   });
 });

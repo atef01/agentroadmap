@@ -97,12 +97,12 @@ Only one task is active at a time.
 
 Short instructions: the coder acts on `next` via the existing `get_task` tool; the planner acts on `check` via the existing `check_inbox`, `answer_question`, and `review_report` tools (also exposed as the `check` MCP prompt). No new `next` tool is added.
 
-The planner server also sets the MCP `instructions` field so hosts that load it (Claude Code, Codex) brief the model at connect time. Claude Desktop does not surface server `instructions` to the model; instead it exposes the `check` MCP prompt as a slash command when you type `/`. Plain text `check` does nothing there — pick the `check` prompt from the menu, or explicitly say "Check agentroadmap".
+The planner server also sets the MCP `instructions` field so hosts that load it (Claude Code, Codex) brief the model at connect time. Claude Desktop does not surface server `instructions` to the model; instead it exposes the `check` MCP prompt as a slash command when you type `/`. Plain text `check` does nothing there outside a Project — pick the `check` prompt from the menu, or explicitly say "Check agentroadmap".
 
-Reliable setup for Claude Desktop: create a Claude Project and paste the planner instructions below into the project's instructions. This gives Claude Desktop the same briefing the MCP `instructions` field gives Claude Code and Codex, so plain `check` and `next` work as the model expects.
+Reliable setup for Claude Desktop: create a Claude Project and paste the planner instructions below into the project's instructions. Manual test: plain "check" as the first message in a new Claude Desktop chat did nothing; inside a Claude Project with these instructions, plain "check" called `check_inbox` correctly. This gives Claude Desktop the same briefing the MCP `instructions` field gives Claude Code and Codex, so plain `check` and `next` work as the model expects.
 
 ```
-You are the planner for agentroadmap. Use check_inbox to list open questions and tasks awaiting review. Answer questions with answer_question (ask the human for product decisions). Review reports with review_report against acceptance criteria before approving. Run this whole workflow with the check MCP prompt, or tell the model "Check agentroadmap". Only one task is active at a time.
+You are the planner for an agentroadmap project. When I type "check", call check_inbox. Answer open questions (ask me for product decisions), or review any report against each acceptance criterion and its evidence. Approve only if every criterion is proven. If the inbox is empty, say so.
 ```
  
 ## Project memory
@@ -127,6 +127,14 @@ agentroadmap start --project /path/to/your-project --port 3721
 ```
  
 This serves `/mcp/planner` and `/mcp/coder` on `127.0.0.1`. You don't need it for the stdio setup above.
+
+## Status
+
+```bash
+agentroadmap status --project /path/to/your-project
+```
+
+Prints a compact summary: task counts by status, the current task, open questions, and the latest report. Use it to check where a project stands without opening `.agentroadmap/`.
  
 ## Safety and limits
  

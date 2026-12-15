@@ -3,6 +3,7 @@ import { Command } from 'commander';
 import { init } from './commands/init.js';
 import { start } from './commands/start.js';
 import { stdio } from './commands/stdio.js';
+import { status } from './commands/status.js';
 
 const MIN_NODE = '22.19.0';
 function parseVersion(v: string): number[] {
@@ -52,6 +53,12 @@ program
   .requiredOption('--role <planner|coder>', 'Agent role')
   .requiredOption('--project <path>', 'Project directory')
   .action((opts) => stdio(opts));
+
+program
+  .command('status')
+  .description('Print a compact project status summary')
+  .option('--project <path>', 'Project directory (default: cwd)')
+  .action((opts) => status(opts));
 
 program.parseAsync(process.argv).catch((err: Error) => {
   console.error(`agentroadmap: ${err.message}`);
